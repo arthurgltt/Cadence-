@@ -1,4 +1,4 @@
-# Architecture de Cadence V1
+# Architecture de Cadence — état v31 (31.0.0 build 35)
 
 Ce document décrit l'état réel du code de la V1 publique (itération interne v20). Il sert de carte aux contributeurs et aux modèles IA qui reprennent le projet.
 
@@ -173,3 +173,12 @@ Dans la voie xtool, les métadonnées de découverte sont générées à la main
 - `xtool.yml` : bundle ID, produit, Info.plist, icône, entitlements, extension déclarée.
 - Voie de référence V1 : xtool 1.24.0, SDK Darwin iOS 27.3, `xtool dev build --ipa -c release`, injection des métadonnées, IPA non signé signé ensuite par SideStore.
 - Voie Xcode : projet hôte à créer, voir README. Xcode génère alors les métadonnées App Intents lui-même.
+
+## Addendum v21 → v31
+
+- **Navigation** : deux onglets, Jour (retards, aujourd'hui, à venir groupés par date) et Notes (sans date, recherche, Terminées repliée) ; Réglages en engrenage ; Capturer central bourgeonnant, bulle de saisie flottante ancrée au clavier.
+- **Types** : note, idée, liste cochable, tâche, événement ; déduplication par mise à jour du même titre ; passage source exact stocké et surligné dans le détail.
+- **Scène de tri** (`Views/GlyphScene.swift`) : les caractères de la capture forment un courant de glyphes, se séparent par note et se recomposent aux positions CoreText réelles du titre, à l'emplacement mesuré de la ligne. Tout est précalculé avant la formation ; cadres et liste gelés pendant la pose.
+- **Fond** (`Views/GlyphBackground.swift`) : baleine ASCII animée adaptée d'ASCII Lab (sapozhkov/ascii-lab-public, MIT © 2026 Aleksandr Sapozhkov ; aucune image de prévisualisation copiée). Seul endroit coloré, teintes désaturées ; rendu borné, pause pendant scène/bulle/détail, statique en Reduce Motion.
+- **Sons** (`SoundService.swift`) : grains générés en code, aucun fichier audio ; ambiance optionnelle désactivée par défaut, mode silencieux respecté.
+- Le reste — moteurs Apple/LFM3, garde-fous, App Group dynamique, métadonnées App Intents injectées, dictée `SFSpeechRecognizer` seule — est inchangé depuis la V1 publique décrite ci-dessus.

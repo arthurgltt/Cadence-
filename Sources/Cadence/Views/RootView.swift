@@ -2,65 +2,220 @@ import CadenceShared
 import SwiftUI
 import UIKit
 
-/// Racine v11 : une app logique, sans doublons, organisée en essaim.
-/// - Une seule entrée de capture : le bouton central de la barre
-///   du bas, intégré à la navigation, identique partout.
-/// - Aujourd'hui = la journée. Archive = l'historique cherchable.
-///   Réglages = les réglages. Un seul endroit par information.
-/// - Le tri vit dans une île morphing juste au-dessus de la barre
-///   (Morph island, DesignBookmark Motion) : elle naît du bouton
-///   Capturer, accueille l'essaim pendant l'organisation, annonce
-///   « Organisé » avec Annuler (Loading to success), puis se
-///   résorbe. Toast et indicateur de tri = un seul système, un
-///   seul endroit, jamais derrière la barre, jamais en haut à
-///   droite sur les Réglages.
+/// Racine v28 — deux onglets, Jour et Notes, sur le courant
+/// de caractères teintés (GlyphBackground, seul endroit
+/// coloré). Un tap sur + : la bulle de saisie naît du bouton
+/// par morphing liquide, curseur actif. Appui long : les
+/// modes bourgeonnent. À l'envoi, la bulle se contracte, les
+/// caractères s'en échappent vers le courant de glyphes
+/// monochromes, puis recomposition exacte, caractère par
+/// caractère, sur les titres mesurés.
 struct RootView: View {
     @Environment(AppStore.self) private var store
     @Environment(ModelManager.self) private var modelManager
     @Environment(CaptureEngine.self) private var engine
     @Environment(CadenceRuntime.self) private var runtime
-    @Environment(DisintegrationCoordinator.self) private var disintegration
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
-    @State private var selectedTab = 0
-    @State private var showCapture = false
-    @State private var captureMode: CaptureMode = .write
-    /// Menu de capture en verre liquide (Glass Action Menu) :
-    /// maintenir le blob, les actions bourgeonnent en arc,
-    /// glisser et relâcher pour déclencher. Un tap simple
-    /// ouvre Écrire : le geste le plus rapide reste l'écriture.
+    @State private var tab: CadenceTab = .day
     @State private var captureMenuOpen = false
-    @State private var captureMenuHighlight: CaptureMode?
-    @State private var capturePressStart: Date?
-    /// Réaction de l'icône Archive quand les particules d'une
-    /// complétion l'atteignent : rebond organique + éclat jaune.
-    @State private var archivePulse = false
-    @Namespace private var tabNamespace
+    @Namespace private var dockNamespace
+    @State private var showSettings = false
+    @State private var captureOpen = false
+    @State private var suppressCaptureTap = false
+    @State private var writeRequest: WriteRequest?
+    @State private var requestToken = 0
+    @State private var detailOpen = false
+    @State private var flights: [Flight] = []
+    @State private var pulsedTabs: Set<CadenceTab> = []
+    @State private var rootSize: CGSize = .zero
+    @State private var scene: CaptureScene?
+    @State private var sceneTask: Task<Void, Never>?
+    @State private var rowFrames: [UUID: CGRect] = [:]
+    @State private var titleFrames: [UUID: CGRect] = [:]
+    @State private var dateFrames: [UUID: CGRect] = [:]
+    @State private var hiddenIDs: Set<UUID> = []
+    @State private var revealingIDs: Set<UUID> = []
+    @State private var scrollRequest: ScrollRequest?
+    @State private var scrollToken = 0
+
+    private struct Flight: Identifiable {
+        var id = UUID()
+        var target: CadenceTab
+        var progress: Double = 0
+        var seed: UInt64
+    }
 
     var body: some View {
-        Group {
-            // Le moteur local n'est pas une condition d'entrée : sans
-            // lui, le moteur Apple et le repli prennent le relais ;
-            // un échec réseau ne bloque jamais l'app.
-            if store.data.hasCompletedOnboarding {
-                mainInterface
-            } else {
-                OnboardingView()
+        // v29 : la pile de navigation enveloppe tout l'écran.
+        // Avant, elle ne couvrait que la zone centrale et son
+        // fond opaque système dessinait l'immense rectangle
+        // noir vu par l'utilisateur entre l'en-tête et le dock, le
+        // courant de caractères ne survivant qu'en bandes.
+        NavigationStack {
+        GeometryReader { geometry in
+            ZStack {
+                Color.clear
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: {
+                        rootSize = $0
+                    }
+                GlyphBackground(
+                    intensity: scene != nil ? 0.45
+                        : (captureOpen ? 0.65 : 1),
+                    paused: scenePhase != .active || scene != nil || captureOpen || detailOpen
+                )
+                VStack(spacing: 0) {
+                    header
+                    NotesView(
+                        tab: tab,
+                        detailOpen: $detailOpen,
+                        onCompleted: { fly(to: [.notes], in: geometry.size) },
+                        hiddenIDs: hiddenIDs,
+                        revealingIDs: revealingIDs,
+                        scrollRequest: scrollRequest,
+                        collectFrames: collectingFrames,
+                        sceneActive: scene != nil
+                    )
+                    .id(tab)
+                    .transition(
+                        .opacity.combined(
+                            with: .offset(
+                                x: reduceMotion ? 0
+                                    : (tab == .notes ? 26 : -26)
+                            )
+                        )
+                    )
+                }
+                .padding(.bottom, detailOpen ? 0 : 86)
+
+                if let scene {
+                    GlyphSceneView(
+                        scene: scene,
+                        rowFrames: rowFrames,
+                        titleFrames: titleFrames,
+                        dateFrames: dateFrames,
+                        rootSize: geometry.size,
+                        dockPoint: { dockPoint(for: $0, in: geometry.size) },
+                        onSkip: { skipScene() }
+                    )
+                    .transition(.opacity)
+                    .zIndex(2)
+                }
+
+                if !detailOpen, !captureOpen {
+                    VStack {
+                        Spacer()
+                        dock
+                            .disabled(scene != nil)
+                    }
+                    .zIndex(3)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
+                if captureMenuOpen {
+                    DS.ink.opacity(0.08)
+                        .ignoresSafeArea()
+                        .onTapGesture { closeCaptureMenu() }
+                        .transition(.opacity)
+                    VStack {
+                        Spacer()
+                        captureMenu
+                    }
+                    .padding(.bottom, 96)
+                }
+
+                if captureOpen {
+                    DS.ink.opacity(0.10)
+                        .ignoresSafeArea()
+                        .onTapGesture { closeCapture() }
+                        .transition(.opacity)
+                        .zIndex(4)
+                    VStack {
+                        Spacer()
+                        WriteView(
+                            request: writeRequest,
+                            onCaptureStarted: { text, captureID in
+                                startScene(
+                                    text: text, captureID: captureID
+                                )
+                            },
+                            onClose: { closeCapture() }
+                        )
+                        .padding(.horizontal, 12)
+                        // v29 : la zone sûre SwiftUI remonte déjà
+                        // au-dessus du clavier. Ajouter sa hauteur
+                        // une seconde fois (v28) collait la bulle
+                        // en haut de l'écran. 10 pt suffisent.
+                        .padding(.bottom, 10)
+                    }
+                    .zIndex(5)
+                    .transition(
+                        .scale(
+                            scale: reduceMotion ? 1 : 0.55,
+                            anchor: .bottom
+                        )
+                        .combined(with: .opacity)
+                        .combined(
+                            with: .offset(
+                                y: reduceMotion ? 0 : 46
+                            )
+                        )
+                    )
+                }
+
+                ForEach(flights) { flight in
+                    ParticleFlight(
+                        from: CGPoint(
+                            x: geometry.size.width / 2,
+                            y: geometry.size.height * 0.42
+                        ),
+                        to: dockPoint(for: flight.target, in: geometry.size),
+                        progress: flight.progress,
+                        seed: flight.seed
+                    )
+                }
+                .ignoresSafeArea()
+            }
+            .overlay(alignment: .bottom) { toast }
+            .coordinateSpace(name: "cadenceRoot")
+            // v30 : cadres gelés dès la formation. Pendant la
+            // pose, aucune mise à jour de préférence ne
+            // réévalue la racine ni la liste — c'était une
+            // source directe des micro-saccades à l'atterrissage.
+            // Les cadres vides (collecte coupée) sont ignorés :
+            // le dernier instantané mesuré fait foi.
+            .onPreferenceChange(RowFrameKey.self) { frames in
+                guard collectingFrames, !frames.isEmpty else { return }
+                if frames != rowFrames { rowFrames = frames }
+            }
+            .onPreferenceChange(TitleFrameKey.self) { frames in
+                guard collectingFrames, !frames.isEmpty else { return }
+                if frames != titleFrames { titleFrames = frames }
+            }
+            .onPreferenceChange(DateFrameKey.self) { frames in
+                guard collectingFrames, !frames.isEmpty else { return }
+                if frames != dateFrames { dateFrames = frames }
             }
         }
+        .toolbar(.hidden, for: .navigationBar)
+        }
+        .animation(
+            reduceMotion ? DS.Motion.fade : DS.Motion.responsive,
+            value: store.toast
+        )
+        .animation(DS.Motion.fade, value: detailOpen)
         .tint(DS.ink)
         .preferredColorScheme(colorScheme)
+        .sheet(isPresented: $showSettings) {
+            SettingsView()
+        }
         .alert("Cadence", isPresented: errorBinding) {
             Button("OK", role: .cancel) { store.errorMessage = nil }
         } message: {
             Text(store.errorMessage ?? "")
         }
         .task(id: modelManager.state) {
-            // Préchargement : modèle résident + préfixe système en cache KV,
-            // pour que la première capture ne paie ni chargement ni prefill.
-            // Moteur Apple : préchauffage, le premier appel froid
-            // est le plus lent.
             AppleModelService.prewarm()
             guard modelManager.hasUsableModel else { return }
             await LlamaEngine.shared.warmup(
@@ -68,104 +223,727 @@ struct RootView: View {
                 prefix: AIService.extractionPrefix
             )
         }
-        .onChange(of: selectedTab) { oldTab, tab in
-            engine.currentTab = tab
-            // Traînée de points entre onglets, même langue que l'essaim.
-            disintegration.beginTrail(
-                fromTab: oldTab, toTab: tab, reduceMotion: reduceMotion
+        .onChange(of: tab) { _, newTab in
+            engine.currentTab = newTab.rawValue
+            Haptics.navigate(enabled: store.hapticsEnabled)
+            SoundService.shared.play(.navigate, enabled: store.soundsEnabled)
+        }
+        .onChange(of: store.toast) { _, toast in
+            guard let toast else { return }
+            UIAccessibility.post(
+                notification: .announcement,
+                argument: toast.message
             )
-            // Arrivée sur le bon écran : l'essaim en attente dans
-            // l'île part se recomposer sur ses cartes.
-            disintegration.tryPendingLanding(selectedTab: tab)
         }
-        .onChange(of: engine.landingToken) { _, _ in
-            // Recomposition : l'essaim quitte l'île vers les cartes,
-            // ou attend dans l'île si elles ne sont pas à l'écran.
-            disintegration.beginLanding(
-                ids: engine.landingIDs,
-                originTab: engine.landingOriginTab,
-                selectedTab: selectedTab,
-                haptics: store.hapticsEnabled,
-                reduceMotion: reduceMotion
-            )
-            announce("Organisé. \(engine.landingIDs.count) "
-                + (engine.landingIDs.count > 1 ? "cartes rangées." : "carte rangée."))
+        .onChange(of: store.ambienceEnabled) { _, enabled in
+            SoundService.shared.setAmbience(enabled)
         }
-        .onChange(of: disintegration.archiveArrivalCount) { _, count in
-            // Arrivée des particules de complétion dans la
-            // « corbeille » : l'icône Archive rebondit, couvercle
-            // soulevé en esprit, éclat jaune bref, puis se repose.
-            guard count > 0, !reduceMotion else { return }
-            withAnimation(.spring(duration: 0.34, bounce: 0.55)) {
-                archivePulse = true
-            }
-            Task {
-                try? await Task.sleep(for: .milliseconds(340))
-                withAnimation(.spring(duration: 0.42, bounce: 0.30)) {
-                    archivePulse = false
-                }
-            }
+        .onAppear {
+            consumePendingDestination()
+            SoundService.shared.setAmbience(store.ambienceEnabled)
         }
-        .onChange(of: engine.primarySession?.phase) { _, phase in
-            // VoiceOver : les phases sont annoncées.
-            guard let phase, phase != .atterrissage else { return }
-            announce("Cadence organise votre capture. Phase : \(phase.label).")
-        }
-        // v19 : destinations extérieures — intent d'ouverture
-        // (Siri/Raccourcis), liens du widget, contrôle du Centre
-        // de l'iPhone. Consommées dès l'apparition et à chaque
-        // retour au premier plan, lancement à froid compris.
-        .onAppear { consumePendingDestination() }
         .onChange(of: runtime.pendingDestination) { _, _ in
             consumePendingDestination()
         }
         .onChange(of: scenePhase) { _, phase in
-            guard phase == .active else { return }
-            // v20 : tâches terminées depuis le widget appliquées,
-            // instantané republié — le widget reflète la vérité
-            // dès le retour dans l'app.
-            store.applyPendingWidgetActions()
-            store.publishWidgetSnapshot(force: true)
-            consumePendingDestination()
+            switch phase {
+            case .active:
+                store.applyPendingWidgetActions()
+                store.publishWidgetSnapshot(force: true)
+                consumePendingDestination()
+                SoundService.shared.setAmbience(store.ambienceEnabled)
+            case .background:
+                SoundService.shared.stopAll()
+            default:
+                break
+            }
         }
         .onOpenURL { url in
             guard let link = CadenceShared.DeepLink(url: url) else { return }
             switch link {
-            case .today: runtime.request(.today)
-            case .archive: runtime.request(.archive)
-            case .capture: runtime.request(.capture(nil))
-            case .captureWrite: runtime.request(.capture(.write))
-            case .captureDictate: runtime.request(.capture(.dictate))
-            case .capturePhoto: runtime.request(.capture(.photo))
+            case .write, .capture, .captureWrite:
+                openCapture(mode: .write)
+            case .captureDictate:
+                openCapture(mode: .dictate)
+            case .capturePhoto:
+                openCapture(mode: .photo)
+            case .today:
+                go(.day)
+            case .notes, .library:
+                go(.notes)
             }
         }
     }
 
+    // MARK: - En-tête
+
+    private var header: some View {
+        HStack(alignment: .top, spacing: DS.Space.sm) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(tab.title)
+                    .font(DS.Text.placeTitle)
+                    .foregroundStyle(DS.ink)
+                    .contentTransition(.opacity)
+                if !headerSubtitle.isEmpty {
+                    Text(headerSubtitle)
+                        .font(DS.Text.meta)
+                        .foregroundStyle(DS.inkSecondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer()
+            Button {
+                showSettings = true
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 17, weight: .regular))
+                    .foregroundStyle(DS.inkSecondary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(CadencePressStyle())
+            .accessibilityLabel("Réglages")
+        }
+        .padding(.horizontal, DS.margin)
+        .frame(height: 68, alignment: .topLeading)
+        .padding(.top, DS.Space.xs)
+        .animation(DS.Motion.fade, value: tab)
+    }
+
+    private var headerSubtitle: String {
+        let today = Date().formatted(
+            .dateTime.weekday(.wide).day().month(.wide)
+                .locale(Locale(identifier: "fr_FR"))
+        )
+        let active = store.data.items.filter { $0.status == .accepted }
+        switch tab {
+        case .day:
+            return today
+        case .notes:
+            let count = active.filter { $0.date == nil }.count
+            return count == 0 ? "" : "\(count) note\(count > 1 ? "s" : "")"
+        }
+    }
+
+    // MARK: - Dock
+
+    private var dock: some View {
+        HStack(alignment: .center, spacing: 4) {
+            dockTab(.day)
+            captureButton
+            dockTab(.notes)
+        }
+        .padding(6)
+        .background(.ultraThinMaterial, in: .capsule)
+        .background(DS.surface.opacity(0.55), in: .capsule)
+        .overlay {
+            Capsule().strokeBorder(DS.hairline, lineWidth: 0.8)
+        }
+        .shadow(color: .black.opacity(0.16), radius: 16, y: 6)
+        .frame(maxWidth: 308)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 8)
+        .animation(
+            reduceMotion ? DS.Motion.fade
+                : .spring(response: 0.42, dampingFraction: 0.78),
+            value: tab
+        )
+    }
+
+    private func dockTab(_ target: CadenceTab) -> some View {
+        let active = tab == target
+        let pulsed = pulsedTabs.contains(target)
+        return Button {
+            closeCaptureMenu()
+            guard tab != target else { return }
+            withAnimation(
+                reduceMotion ? DS.Motion.fade
+                    : .spring(response: 0.42, dampingFraction: 0.78)
+            ) {
+                tab = target
+            }
+        } label: {
+            VStack(spacing: 2) {
+                Image(systemName: target.symbol)
+                    .font(.system(size: 18, weight: active ? .semibold : .regular))
+                    .symbolEffect(
+                        .bounce,
+                        value: (pulsed || active) && !reduceMotion
+                    )
+                    .offset(y: active && !reduceMotion ? -1.5 : 0)
+                    .frame(height: 22)
+                Text(target.title)
+                    .font(.system(size: 10, weight: active ? .semibold : .regular))
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .foregroundStyle(active ? DS.paper : DS.inkSecondary)
+            .scaleEffect(pulsed && !reduceMotion ? 1.08 : 1)
+            .frame(width: 82, height: 52)
+            .background {
+                if active {
+                    Capsule()
+                        .fill(DS.ink)
+                        .matchedGeometryEffect(
+                            id: "dock-indicator", in: dockNamespace
+                        )
+                }
+            }
+            .contentShape(.capsule)
+        }
+        .buttonStyle(CadencePressStyle())
+        .accessibilityLabel(target.title)
+        .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
+        .animation(
+            .spring(response: 0.42, dampingFraction: 0.72),
+            value: pulsed
+        )
+    }
+
+    /// Capturer central v28 : un tap ouvre directement la
+    /// bulle Écrire, curseur actif, zéro friction. L'appui
+    /// long fait bourgeonner les modes (Glass Quick Add).
+    private var captureButton: some View {
+        Button {
+            if suppressCaptureTap {
+                suppressCaptureTap = false
+                return
+            }
+            if captureMenuOpen {
+                closeCaptureMenu()
+                return
+            }
+            openCapture(mode: .write)
+        } label: {
+            Circle()
+                .fill(DS.ink)
+                .frame(width: 52, height: 52)
+                .overlay {
+                    Image(systemName: "plus")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(DS.paper)
+                        .rotationEffect(
+                            .degrees(captureMenuOpen && !reduceMotion ? 45 : 0)
+                        )
+                }
+                .scaleEffect(captureMenuOpen && !reduceMotion ? 0.94 : 1)
+                .contentShape(.circle)
+        }
+        .buttonStyle(CadencePressStyle())
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.45)
+                .onEnded { _ in
+                    suppressCaptureTap = true
+                    Haptics.navigate(enabled: store.hapticsEnabled)
+                    SoundService.shared.play(
+                        .navigate, enabled: store.soundsEnabled
+                    )
+                    withAnimation(
+                        reduceMotion ? DS.Motion.fade
+                            : .spring(
+                                response: 0.38, dampingFraction: 0.72
+                            )
+                    ) {
+                        captureMenuOpen = true
+                    }
+                }
+        )
+        .accessibilityLabel(captureMenuOpen ? "Fermer la capture" : "Capturer")
+        .accessibilityHint("Toucher pour écrire, appui long pour dicter, photographier ou scanner")
+        .accessibilityActions {
+            Button("Écrire") { openCapture(mode: .write) }
+            Button("Dicter") { openCapture(mode: .dictate) }
+            Button("Photo") { openCapture(mode: .photo) }
+            Button("Scanner") { openCapture(mode: .scan) }
+        }
+    }
+
+    private var captureMenu: some View {
+        HStack(spacing: 10) {
+            // Arc liquide (Bottom Arc Tab) : les bulles du centre
+            // naissent plus haut, le bourgeonnement dessine une
+            // courbe, pas une rangée.
+            captureBubble("Écrire", symbol: "square.and.pencil", mode: .write, delay: 0)
+                .offset(y: reduceMotion ? 0 : 10)
+            captureBubble("Dicter", symbol: "mic", mode: .dictate, delay: 0.04)
+            captureBubble("Photo", symbol: "camera", mode: .photo, delay: 0.08)
+            captureBubble("Scanner", symbol: "doc.viewfinder", mode: .scan, delay: 0.12)
+                .offset(y: reduceMotion ? 0 : 10)
+        }
+        .transition(
+            .scale(scale: reduceMotion ? 1 : 0.6, anchor: .bottom)
+                .combined(with: .opacity)
+                .combined(with: .offset(y: reduceMotion ? 0 : 18))
+        )
+    }
+
+    private func captureBubble(
+        _ title: String, symbol: String, mode: CaptureMode, delay: Double
+    ) -> some View {
+        Button {
+            captureMenuOpen = false
+            openCapture(mode: mode)
+        } label: {
+            VStack(spacing: 5) {
+                Image(systemName: symbol)
+                    .font(.system(size: 18, weight: .medium))
+                    .symbolEffect(
+                        .bounce, value: captureMenuOpen && !reduceMotion
+                    )
+                    .frame(height: 22)
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .foregroundStyle(DS.ink)
+            .frame(width: 68, height: 64)
+            .background(.ultraThinMaterial, in: .rect(cornerRadius: 20))
+            .background(DS.surface.opacity(0.6), in: .rect(cornerRadius: 20))
+            .overlay {
+                RoundedRectangle(cornerRadius: 20)
+                    .strokeBorder(DS.hairline, lineWidth: 0.8)
+            }
+            .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
+            .contentShape(.rect(cornerRadius: 20))
+        }
+        .buttonStyle(CadencePressStyle())
+        .accessibilityLabel(title)
+        .transition(
+            .scale(scale: reduceMotion ? 1 : 0.5, anchor: .bottom)
+                .combined(with: .opacity)
+        )
+        .animation(
+            reduceMotion ? DS.Motion.fade
+                : .spring(response: 0.4, dampingFraction: 0.7).delay(delay),
+            value: captureMenuOpen
+        )
+    }
+
+    private func closeCaptureMenu() {
+        guard captureMenuOpen else { return }
+        withAnimation(reduceMotion ? DS.Motion.fade : DS.Motion.responsive) {
+            captureMenuOpen = false
+        }
+    }
+
+    /// Centre approximatif d'un onglet dans le dock, pour
+    /// l'atterrissage des particules.
+    private func dockPoint(for target: CadenceTab, in size: CGSize) -> CGPoint {
+        let dockWidth = min(size.width - 40, 308)
+        let originX = (size.width - dockWidth) / 2
+        let offset: CGFloat = target == .day ? 47 : dockWidth - 47
+        return CGPoint(x: originX + offset, y: size.height - 44)
+    }
+
+    /// Vol de particules vers les onglets destinations, pulse
+    /// à l'atterrissage, haptique et son synchronisés.
+    private func fly(to tabs: [CadenceTab], in size: CGSize) {
+        guard !reduceMotion else {
+            pulse(tabs)
+            return
+        }
+        let newFlights = tabs.enumerated().map { index, target in
+            Flight(target: target, seed: UInt64(1000 + index * 17 + tabs.count))
+        }
+        flights.append(contentsOf: newFlights)
+        Task {
+            let steps = 42
+            for step in 1...steps {
+                try? await Task.sleep(for: .milliseconds(22))
+                for flight in newFlights {
+                    if let index = flights.firstIndex(where: { $0.id == flight.id }) {
+                        flights[index].progress = Double(step) / Double(steps)
+                    }
+                }
+            }
+            Haptics.land(enabled: store.hapticsEnabled)
+            SoundService.shared.play(.land, enabled: store.soundsEnabled)
+            pulse(tabs)
+            flights.removeAll { flight in
+                newFlights.contains { $0.id == flight.id }
+            }
+        }
+    }
+
+    private func pulse(_ tabs: [CadenceTab]) {
+        pulsedTabs.formUnion(tabs)
+        Task {
+            try? await Task.sleep(for: .milliseconds(520))
+            pulsedTabs.subtract(tabs)
+        }
+    }
+
+    // MARK: - Scène de glyphes (v27)
+
+    /// Destination d'une note déposée : datée ou à valider →
+    /// Jour, sans date → Notes.
+    private func destination(for item: ActionItem) -> CadenceTab {
+        if item.status == .pending { return .day }
+        return item.date != nil ? .day : .notes
+    }
+
+    /// Collecte des cadres seulement avant la formation
+    /// (courant + séparation). Dès la recomposition, tout est
+    /// figé : cibles préparées, préférences ignorées, liste
+    /// sans animation d'items.
+    private var collectingFrames: Bool {
+        guard let scene else { return false }
+        switch scene.phase {
+        case .wave, .split: return true
+        case .recompose, .fading: return false
+        }
+    }
+
+    private func startScene(text: String, captureID: UUID) {
+        sceneTask?.cancel()
+        // v29 : aucune ligne ne reste masquée d'une scène
+        // précédente annulée, et un chien de garde borne la
+        // scène à 12 s quoi qu'il arrive — jamais d'écran
+        // bloqué, jamais d'état vide faux.
+        hiddenIDs = []
+        revealingIDs = []
+        Task {
+            try? await Task.sleep(for: .seconds(12))
+            if scene?.captureID == captureID { skipScene() }
+        }
+        UIAccessibility.post(
+            notification: .announcement,
+            argument: "Cadence trie votre note."
+        )
+        if reduceMotion {
+            // Fondu propre : pas de glyphes, on attend le dépôt,
+            // on navigue, les lignes apparaissent en fondu.
+            sceneTask = Task { await runReducedScene(captureID: captureID) }
+            return
+        }
+        let origin = CGPoint(
+            x: rootSize.width / 2,
+            y: max(rootSize.height * 0.74, 320)
+        )
+        withAnimation(DS.Motion.fade) {
+            scene = CaptureScene(
+                captureID: captureID, text: text, origin: origin
+            )
+        }
+        Haptics.orbit(enabled: store.hapticsEnabled)
+        SoundService.shared.play(.orbit, enabled: store.soundsEnabled)
+        sceneTask = Task { await runScene(captureID: captureID) }
+    }
+
+    /// Toucher la scène la passe : le tri continue en
+    /// arrière-plan, les lignes se révèlent, le toast suit.
+    private func skipScene() {
+        sceneTask?.cancel()
+        sceneTask = nil
+        withAnimation(DS.Motion.fade) {
+            scene = nil
+            hiddenIDs = []
+        }
+    }
+
+    private func runReducedScene(captureID: UUID) async {
+        let items = await waitForDeposit(captureID: captureID)
+        guard !Task.isCancelled, let first = items.first else { return }
+        hiddenIDs = Set(items.map(\.id))
+        go(destination(for: first))
+        try? await Task.sleep(for: .milliseconds(350))
+        withAnimation(DS.Motion.fade) {
+            hiddenIDs = []
+            revealingIDs = Set(items.map(\.id))
+        }
+        Haptics.land(enabled: store.hapticsEnabled)
+        SoundService.shared.play(.land, enabled: store.soundsEnabled)
+        try? await Task.sleep(for: .milliseconds(600))
+        revealingIDs = []
+    }
+
+    /// Attend le dépôt réel (signal du moteur), borné : jamais
+    /// de scène éternelle, même en cas de bug du tri.
+    private func waitForDeposit(captureID: UUID) async -> [ActionItem] {
+        let deadline = ContinuousClock.now + .seconds(9.5)
+        while engine.landingCaptureID != captureID,
+              ContinuousClock.now < deadline,
+              !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        let ids = engine.landingCaptureID == captureID
+            ? engine.landingIDs : []
+        let byID = Dictionary(
+            uniqueKeysWithValues: store.data.items.map { ($0.id, $0) }
+        )
+        var items = ids.compactMap { byID[$0] }
+        if items.isEmpty {
+            items = store.data.items.filter {
+                $0.captureID == captureID && $0.status != .organizing
+            }
+        }
+        return items
+    }
+
+    private func runScene(captureID: UUID) async {
+        let started = ContinuousClock.now
+        let deposited = await waitForDeposit(captureID: captureID)
+        // Le courant se lit au moins 1,25 s : détachement et
+        // ondulation ne sont pas un flash.
+        let minimum: Duration = .milliseconds(1250)
+        let elapsed = ContinuousClock.now - started
+        if elapsed < minimum {
+            try? await Task.sleep(for: minimum - elapsed)
+        }
+        guard !Task.isCancelled, scene?.captureID == captureID else {
+            return
+        }
+        guard !deposited.isEmpty else {
+            withAnimation(DS.Motion.fade) { scene = nil }
+            return
+        }
+
+        let sceneItems = deposited.map { item in
+            SceneItem(
+                id: item.id,
+                title: item.title,
+                dateLabel: item.date.map {
+                    DeadlineLabel.text(date: $0, hasTime: item.hasTime)
+                },
+                excerpt: item.sourceExcerpt,
+                destination: destination(for: item)
+            )
+        }
+        hiddenIDs = Set(sceneItems.map(\.id))
+        scene?.items = sceneItems
+        scene?.assignGlyphs()
+
+        // Groupes par onglet, onglet courant d'abord.
+        var groups: [(tab: CadenceTab, items: [SceneItem])] = []
+        for target in [tab, tab == .day ? .notes : .day] {
+            let group = sceneItems.filter { $0.destination == target }
+            if !group.isEmpty { groups.append((target, group)) }
+        }
+
+        for group in groups {
+            guard !Task.isCancelled, scene?.captureID == captureID
+            else { hiddenIDs = []; return }
+            if tab != group.tab {
+                go(group.tab)
+                try? await Task.sleep(for: .milliseconds(420))
+            }
+            var remaining = group.items
+            var guardLoops = 0
+            while !remaining.isEmpty, guardLoops < 6 {
+                guardLoops += 1
+                guard !Task.isCancelled,
+                      scene?.captureID == captureID else {
+                    hiddenIDs = []
+                    return
+                }
+                // v30 : défilement et mesure d'abord, séparation
+                // ensuite. Pendant la séparation, la scène
+                // prépare cibles exactes et sprites ; la
+                // formation qui suit ne calcule plus rien.
+                scrollToken += 1
+                scrollRequest = ScrollRequest(
+                    itemID: remaining[0].id, token: scrollToken
+                )
+                try? await Task.sleep(for: .milliseconds(480))
+                let viewport = CGRect(
+                    x: 0, y: 0,
+                    width: rootSize.width, height: rootSize.height
+                ).insetBy(dx: 0, dy: 60)
+                var visible = remaining.filter { item in
+                    guard let frame = rowFrames[item.id] else {
+                        return false
+                    }
+                    return frame.intersects(viewport)
+                }
+                if visible.isEmpty {
+                    // Hors écran malgré le défilement : dépôt sur
+                    // l'onglet, révélation à l'arrivée, jamais faux.
+                    visible = remaining
+                }
+                // Séparation des courants vers leurs lignes,
+                // voile déjà à sa valeur de formation : aucun
+                // changement d'arrière-plan pendant la pose.
+                scene?.phase = .split(startedAt: Date())
+                scene?.backdrop = 0.08
+                Haptics.orbit(enabled: store.hapticsEnabled)
+                SoundService.shared.play(.orbit, enabled: store.soundsEnabled)
+                try? await Task.sleep(for: .milliseconds(460))
+                guard !Task.isCancelled,
+                      scene?.captureID == captureID else {
+                    hiddenIDs = []
+                    return
+                }
+                await recompose(visible, tab: group.tab)
+                remaining.removeAll { item in
+                    visible.contains { $0.id == item.id }
+                }
+            }
+        }
+
+        guard !Task.isCancelled, scene?.captureID == captureID else {
+            return
+        }
+        scene?.phase = .fading
+        scene?.backdrop = 0
+        try? await Task.sleep(for: .milliseconds(320))
+        withAnimation(DS.Motion.fade) { scene = nil }
+        hiddenIDs = []
+        sceneTask = nil
+    }
+
+    /// Vol + recomposition d'un sous-groupe visible, révélation
+    /// des lignes en synchronie avec l'arrivée des glyphes.
+    private func recompose(
+        _ items: [SceneItem], tab target: CadenceTab
+    ) async {
+        scene?.activeIDs = Set(items.map(\.id))
+        scene?.phase = .recompose(startedAt: Date())
+        // Voile inchangé depuis la séparation : la formation
+        // ne déclenche aucune animation d'arrière-plan.
+        // Vol 0,9 s + stagger borné : on révèle quand les
+        // glyphes du titre sont posés, fondu croisé de 0,3 s.
+        try? await Task.sleep(for: .milliseconds(980))
+        guard !Task.isCancelled else { return }
+        let revealedNow = Date()
+        for item in items {
+            scene?.revealedAt[item.id] = revealedNow
+        }
+        withAnimation(.easeInOut(duration: 0.3)) {
+            hiddenIDs.subtract(items.map(\.id))
+            revealingIDs.formUnion(items.map(\.id))
+        }
+        Haptics.land(enabled: store.hapticsEnabled)
+        SoundService.shared.play(.land, enabled: store.soundsEnabled)
+        try? await Task.sleep(for: .milliseconds(360))
+        revealingIDs.subtract(items.map(\.id))
+        // Pulse du dock après le fondu croisé, pas pendant :
+        // la pose ne partage sa frame avec rien.
+        pulse([target])
+    }
+
+    // MARK: - Toast Annuler (6 s)
+
+    @ViewBuilder
+    private var toast: some View {
+        if let toast = store.toast {
+            HStack(spacing: DS.Space.sm) {
+                TimelineView(.animation(minimumInterval: 1 / 10)) { timeline in
+                    let elapsed = timeline.date.timeIntervalSince(toast.createdAt)
+                    let fraction = max(0, 1 - elapsed / max(toast.duration, 0.1))
+                    ZStack {
+                        Circle()
+                            .stroke(DS.paper.opacity(0.25), lineWidth: 2)
+                        Circle()
+                            .trim(from: 0, to: fraction)
+                            .stroke(
+                                DS.paper,
+                                style: StrokeStyle(lineWidth: 2, lineCap: .round)
+                            )
+                            .rotationEffect(.degrees(-90))
+                    }
+                    .frame(width: 16, height: 16)
+                }
+                .accessibilityHidden(true)
+                Text(toastTitle(toast.message))
+                    .font(DS.Text.interface.weight(.medium))
+                    .foregroundStyle(DS.paper)
+                    .lineLimit(1)
+                Rectangle()
+                    .fill(DS.paper.opacity(0.25))
+                    .frame(width: 1, height: 20)
+                    .accessibilityHidden(true)
+                Button("Annuler") {
+                    withAnimation(reduceMotion ? DS.Motion.fade : DS.Motion.page) {
+                        switch toast.action {
+                        case .completion: store.undoCompletion(toast)
+                        case .deletion: store.undoDeletion(toast)
+                        case .capture: store.undoCapture(toast)
+                        case .postpone: store.undoPostpone(toast)
+                        }
+                    }
+                    Haptics.navigate(enabled: store.hapticsEnabled)
+                }
+                .font(DS.Text.interface.weight(.semibold))
+                .foregroundStyle(DS.paper)
+                .underline()
+                .frame(minHeight: 44)
+                .contentShape(.rect)
+                .accessibilityHint("Annule la dernière action")
+            }
+            .padding(.leading, DS.Space.sm)
+            .padding(.trailing, DS.Space.xs)
+            .background(DS.ink, in: .capsule)
+            .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
+            .padding(.horizontal, DS.margin)
+            .padding(.bottom, detailOpen ? DS.Space.sm : 92)
+            .transition(
+                .opacity.combined(
+                    with: .offset(y: reduceMotion ? 0 : 16)
+                ).combined(
+                    with: .scale(
+                        scale: reduceMotion ? 1 : 0.92, anchor: .bottom
+                    )
+                )
+            )
+            .accessibilityElement(children: .contain)
+        }
+    }
+
+    private func toastTitle(_ message: String) -> String {
+        let suffix = " · Annuler"
+        return message.hasSuffix(suffix)
+            ? String(message.dropLast(suffix.count))
+            : message
+    }
+
+    // MARK: - Destinations extérieures
+
     private func consumePendingDestination() {
-        // Le contrôle du Centre de l'iPhone passe par l'App
-        // Group résolu (v20 : identifiant réécrit par
-        // SideStore), faute de processus commun avec l'app.
         if runtime.pendingDestination == nil,
            let defaults = CadenceShared.sharedDefaults,
-           defaults.string(forKey: "cadence.pendingDestination") == "capture" {
-            defaults.removeObject(forKey: "cadence.pendingDestination")
+           defaults.string(forKey: CadenceShared.pendingDestinationKey) == "capture" {
+            defaults.removeObject(forKey: CadenceShared.pendingDestinationKey)
             runtime.pendingDestination = .capture(nil)
         }
-        guard store.data.hasCompletedOnboarding,
-              let destination = runtime.pendingDestination
-        else { return }
+        guard let destination = runtime.pendingDestination else { return }
         runtime.pendingDestination = nil
         switch destination {
         case .today:
-            withAnimation(reduceMotion ? DS.Motion.fade : DS.Motion.standard) {
-                selectedTab = 0
-            }
-        case .archive:
-            withAnimation(reduceMotion ? DS.Motion.fade : DS.Motion.standard) {
-                selectedTab = 1
-            }
+            go(.day)
+        case .library:
+            go(.notes)
         case .capture(let mode):
-            triggerCapture(mode ?? .write)
+            openCapture(mode: mode ?? .write)
+        }
+    }
+
+    private func openCapture(mode: CaptureMode) {
+        requestToken += 1
+        writeRequest = WriteRequest(mode: mode, token: requestToken)
+        captureMenuOpen = false
+        Haptics.navigate(enabled: store.hapticsEnabled)
+        SoundService.shared.play(.navigate, enabled: store.soundsEnabled)
+        withAnimation(
+            reduceMotion ? DS.Motion.fade
+                : .spring(response: 0.46, dampingFraction: 0.78)
+        ) {
+            captureOpen = true
+        }
+    }
+
+    private func closeCapture() {
+        withAnimation(
+            reduceMotion ? DS.Motion.fade
+                : .spring(response: 0.42, dampingFraction: 0.82)
+        ) {
+            captureOpen = false
+        }
+    }
+
+    private func go(_ target: CadenceTab) {
+        withAnimation(reduceMotion ? DS.Motion.fade : DS.Motion.page) {
+            tab = target
         }
     }
 
@@ -182,704 +960,5 @@ struct RootView: View {
             get: { store.errorMessage != nil },
             set: { if !$0 { store.errorMessage = nil } }
         )
-    }
-
-    private var mainInterface: some View {
-        ZStack {
-            // Les écrans restent montés (état et défilement préservés),
-            // un seul est visible et accessible à la fois. Chaque écran
-            // porte son en-tête fixe : rien ne passe sous la barre de
-            // statut, ni au repos ni au défilement.
-            tabScreen(0) { NavigationStack { TodayView() } }
-            tabScreen(1) { NavigationStack { ArchiveView() } }
-            tabScreen(2) { NavigationStack { SettingsView() } }
-        }
-        .background(DS.background)
-        .overlay(alignment: .bottom) {
-            // Fondu inférieur : la liste s'évanouit avant l'île et
-            // la barre, plus de texte sale derrière elles.
-            EdgeFade(edge: .bottom, height: 96)
-                .ignoresSafeArea(edges: .bottom)
-        }
-        // v12.1 : les particules signature reviennent (demande
-        // de l'utilisateur), dans le design galet v12 intact — désintégration
-        // de la note, essaim dans l'île pendant le tri, recomposition
-        // aux emplacements exacts, complétion en particules. Palette
-        // jaune/blanc, budgets stricts, rien au repos, jamais
-        // bloquant (allowsHitTesting false dans les surcouches).
-        .onPreferenceChange(ItemFramePreferenceKey.self) { frames in
-            disintegration.itemFrames = frames
-            disintegration.tryPendingLanding(selectedTab: selectedTab)
-        }
-        .onPreferenceChange(TabFramePreferenceKey.self) { frames in
-            disintegration.tabFrames = frames
-        }
-        .overlay(alignment: .bottom) {
-            // Le bas d'écran est UNE pile mesurée : île, écart,
-            // barre, marge. Le toast ne peut plus jamais passer
-            // derrière la barre (défaut v10) : il est dans l'île,
-            // au-dessus, par construction.
-            VStack(spacing: DS.islandGap) {
-                island
-                tabBar
-            }
-            .padding(.horizontal, DS.pageMargin)
-            .padding(.bottom, DS.bottomMargin)
-        }
-        // Surcouches particulaires au-dessus de tout (île comprise :
-        // l'essaim vit dans son icône, les flux convergent vers elle),
-        // jamais interactives. Au repos, elles ne rendent rien.
-        .overlay {
-            DisintegrationOverlay()
-        }
-        .overlay {
-            SwarmOverlay(
-                selectedTab: selectedTab,
-                sceneActive: scenePhase == .active
-            )
-        }
-        .cadenceAnimation(DS.Motion.standard, value: selectedTab, reduceMotion: reduceMotion)
-        .cadenceAnimation(DS.Motion.island, value: islandState, reduceMotion: reduceMotion)
-        .overlay {
-            captureBuddingMenu
-        }
-        .sheet(isPresented: $showCapture) {
-            CaptureView(mode: captureMode)
-        }
-    }
-
-    @ViewBuilder
-    private func tabScreen<Content: View>(
-        _ tab: Int,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        content()
-            .environment(\.cadenceScreenActive, selectedTab == tab)
-            .environment(\.cadenceOpenSettings) {
-                withAnimation(reduceMotion ? DS.Motion.fade : DS.Motion.standard) {
-                    selectedTab = 2
-                }
-            }
-            .opacity(selectedTab == tab ? 1 : 0)
-            .allowsHitTesting(selectedTab == tab)
-            .accessibilityHidden(selectedTab != tab)
-            .zIndex(selectedTab == tab ? 1 : 0)
-    }
-
-    // MARK: - L'île de tri (Morph island + Loading to success)
-
-    /// État de l'île : absente au repos, elle trie, puis elle
-    /// annonce le résultat avec annulation, puis disparaît.
-    /// Le toast a priorité sur le tri suivant : l'annulation d'une
-    /// capture organisée ne doit jamais être masquée ; l'essaim,
-    /// lui, continue de vivre dans l'icône pendant ce temps.
-    private enum IslandState: Equatable {
-        case hidden
-        case sorting
-        case done(AppStore.Toast)
-    }
-
-    private var islandState: IslandState {
-        if let toast = store.toast {
-            return .done(toast)
-        }
-        if engine.isProcessing || disintegration.hasPendingLanding {
-            return .sorting
-        }
-        return .hidden
-    }
-
-    /// L'île naît du bouton Capturer (échelle + montée, ressort à
-    /// léger dépassement), accueille l'essaim, se transforme en
-    /// annonce « Organisé · Annuler », puis se résorbe vers la
-    /// barre. Hauteur et largeur constantes entre tri et annonce :
-    /// le morphing est un fondu de contenu, aucun saut de géométrie,
-    /// aucun chevauchement avec le contenu ni avec la barre.
-    @ViewBuilder
-    private var island: some View {
-        switch islandState {
-        case .hidden:
-            // Emplacement réservé à hauteur nulle : la barre ne
-            // bouge jamais quand l'île naît ou se résorbe.
-            Color.clear.frame(height: 0)
-        case .sorting:
-            // v18 : réflexion simplifiée — une île calme, un
-            // symbole, le titre, la phase. Plus de blob qui
-            // respire, plus de ruban, plus d'essaim confus.
-            islandCapsule(height: DS.sortingIslandHeight) {
-                HStack(spacing: DS.Space.md) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(DS.primaryLabel)
-                        .frame(width: 34, height: 34)
-                        .background(DS.primaryFill, in: .circle)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Cadence trie votre note")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(DS.ink)
-                            .lineLimit(1)
-                        Text(sortingSubtitle)
-                            .font(.caption2)
-                            .foregroundStyle(DS.inkSecondary)
-                            .lineLimit(1)
-                            .contentTransition(.opacity)
-                    }
-                    Spacer(minLength: 0)
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(DS.inkSecondary)
-                        .accessibilityHidden(true)
-                }
-            }
-            .allowsHitTesting(false)
-            .cadenceAnimation(
-                DS.Motion.fade,
-                value: engine.primarySession?.phase,
-                reduceMotion: reduceMotion
-            )
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(sortingAccessibilityLabel)
-            .transition(islandTransition)
-        case .done(let toast):
-            islandCapsule {
-                HStack(spacing: DS.Space.md) {
-                    // Pilule Annuler (Undo Pill, v16) : l'anneau
-                    // jaune se vide sur la durée exacte du toast ;
-                    // à zéro, la pilule se résorbe et l'action tient.
-                    ZStack {
-                        UndoDrainRing(
-                            createdAt: toast.createdAt,
-                            duration: toast.duration
-                        )
-                        Image(systemName: toastSymbol(toast.action))
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(DS.primaryLabel)
-                            .frame(width: 26, height: 26)
-                            .background(DS.primaryFill, in: .circle)
-                            .contentTransition(.symbolEffect(.replace))
-                    }
-                    .frame(width: 34, height: 34)
-                    .accessibilityHidden(true)
-                    Text(toast.message)
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(DS.ink)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                    Spacer(minLength: 0)
-                    Button("Annuler") {
-                        withAnimation(reduceMotion ? DS.Motion.fade : .spring(duration: 0.45, bounce: 0.05)) {
-                            switch toast.action {
-                            case .completion: store.undoCompletion(toast)
-                            case .deletion: store.undoDeletion(toast)
-                            case .capture: store.undoCapture(toast)
-                            case .postpone: store.undoPostpone(toast)
-                            }
-                        }
-                        if store.hapticsEnabled {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        }
-                    }
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(DS.ink)
-                    .padding(.horizontal, DS.Space.md)
-                    .frame(height: 44)
-                    .background(DS.surfaceSecondary, in: .capsule)
-                    .buttonStyle(CadencePressStyle())
-                    .accessibilityHint("Annule la dernière action")
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .transition(islandTransition)
-        }
-    }
-
-    private func toastSymbol(_ action: AppStore.Toast.Action) -> String {
-        switch action {
-        case .deletion: "trash"
-        case .postpone: "clock.arrow.circlepath"
-        case .completion, .capture: "checkmark"
-        }
-    }
-
-    private var islandTransition: AnyTransition {
-        // Naissance depuis le bouton Capturer, juste en dessous :
-        // montée courte + échelle, jamais de glissement latéral.
-        .opacity.combined(with: .offset(y: reduceMotion ? 0 : 14))
-            .combined(with: .scale(scale: reduceMotion ? 1 : 0.92, anchor: .bottom))
-    }
-
-    private var sortingAccessibilityLabel: String {
-        guard let session = engine.primarySession else {
-            return "Cadence a organisé votre capture."
-        }
-        return "Cadence organise votre capture. Phase : \(session.phase.label). "
-            + "\(session.fragments.count) fragments."
-    }
-
-    private var sortingSubtitle: String {
-        guard let session = engine.primarySession else {
-            return "Organisation en cours…"
-        }
-        let count = session.fragments.count
-        let fragments = count > 1 ? "\(count) fragments" : "1 fragment"
-        return "\(session.phase.label) · \(fragments)"
-    }
-
-    private func islandCapsule<Content: View>(
-        height: CGFloat = DS.islandHeight,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        content()
-            .padding(.leading, DS.Space.md)
-            .padding(.trailing, DS.Space.sm)
-            .frame(maxWidth: DS.islandMaxWidth)
-            .frame(height: height)
-            .cadenceLiquidGlass(in: .capsule)
-            .shadow(color: .black.opacity(0.30), radius: 14, y: 6)
-            .frame(maxWidth: .infinity)
-    }
-
-    // MARK: - Barre du bas (Bottom bar + Tab pill)
-
-    /// Barre plus légère qu'en v10 (56 pt), nette et reconnaissable :
-    /// fond presque opaque, filet hairline, constellation de points
-    /// statique derrière les éléments — jamais par-dessus, aucun
-    /// verre, aucun flou, aucune animation permanente. Symétrie
-    /// parfaite : Aujourd'hui, Capturer au centre exact, Archive.
-    /// La pilule de l'onglet actif glisse d'un onglet à l'autre
-    /// (Tab pill) ; l'icône passe en plein.
-    private var tabBar: some View {
-        // v18, barre entièrement repensée (demande de l'utilisateur :
-        // plus professionnelle). Une capsule de verre net,
-        // géométrie précise : deux onglets symétriques, pilule
-        // de sélection pleine encre qui glisse, Capturer en
-        // cercle parfait jaune au centre exact. Aucun blob
-        // approximatif, aucun libellé bancal.
-        HStack(alignment: .center, spacing: 6) {
-            tabButton(tab: 0, label: "Aujourd'hui", symbol: "sun.max", selectedSymbol: "sun.max.fill")
-            captureButton
-            tabButton(
-                tab: 1, label: "Archive", symbol: "archivebox",
-                selectedSymbol: "archivebox.fill",
-                badge: store.validationMode ? store.pendingItems.count : 0
-            )
-        }
-        .padding(6)
-        .frame(height: DS.tabBarHeight)
-        .cadenceLiquidGlass(in: .capsule)
-        .overlay {
-            Capsule()
-                .strokeBorder(DS.ink.opacity(0.10), lineWidth: 1)
-                .allowsHitTesting(false)
-        }
-        .shadow(color: .black.opacity(0.22), radius: 18, y: 8)
-    }
-
-    /// Icônes SF Symbols, même gabarit partout : 19 pt medium,
-    /// pleines quand l'onglet est actif, contours sinon. Un jeu
-    /// libre (Lucide/Phosphor/Solar) n'aurait pas battu cette
-    /// cohérence native ; SF Symbols assumés (ressource Icônes).
-    private func tabButton(
-        tab: Int, label: String, symbol: String,
-        selectedSymbol: String, badge: Int = 0
-    ) -> some View {
-        let selected = selectedTab == tab
-        return Button {
-            guard selectedTab != tab else { return }
-            withAnimation(reduceMotion ? DS.Motion.fade : DS.Motion.standard) {
-                selectedTab = tab
-            }
-            if store.hapticsEnabled {
-                UISelectionFeedbackGenerator().selectionChanged()
-            }
-        } label: {
-            VStack(spacing: 2) {
-                ZStack {
-                    // Éclat jaune à l'arrivée des particules de
-                    // complétion : un halo bref derrière l'icône
-                    // Archive, rien au repos.
-                    if tab == 1 {
-                        Circle()
-                            .fill(DS.accent.opacity(archivePulse ? 0.38 : 0))
-                            .frame(width: 34, height: 34)
-                            .scaleEffect(archivePulse ? 1.25 : 0.6)
-                    }
-                    Image(systemName: selected ? selectedSymbol : symbol)
-                        .font(.system(size: 19, weight: .medium))
-                        .contentTransition(.symbolEffect(.replace))
-                        .symbolEffect(
-                            .bounce,
-                            value: tab == 1 ? disintegration.archiveArrivalCount : 0
-                        )
-                        // Mesure de l'ICÔNE seule, au pixel : c'est
-                        // elle la cible des particules de complétion
-                        // et des traînées, pas tout le bouton.
-                        .measureTabFrame(tab)
-                }
-                .frame(height: 23)
-                .scaleEffect(iconScale(tab: tab, selected: selected))
-                .rotationEffect(.degrees(tab == 1 && archivePulse ? -7 : 0))
-                .offset(y: tab == 1 && archivePulse ? -2 : 0)
-                Text(label)
-                    .font(.caption2.weight(selected ? .semibold : .medium))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(selected ? DS.background : DS.inkSecondary)
-            .frame(maxWidth: .infinity)
-            .frame(height: 52)
-            .background {
-                if selected {
-                    Capsule()
-                        .fill(DS.ink)
-                        .matchedGeometryEffect(id: "tabPill", in: tabNamespace)
-                }
-            }
-            .overlay(alignment: .topTrailing) {
-                if badge > 0 {
-                    Text("\(badge)")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(DS.primaryLabel)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(DS.primaryFill, in: .capsule)
-                        .offset(x: -12, y: 2)
-                }
-            }
-            .contentShape(.rect)
-        }
-        .buttonStyle(CadencePressStyle())
-        .accessibilityLabel(label)
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityValue(badge > 0 ? "\(badge) à valider" : "")
-    }
-
-    /// Échelle d'icône d'onglet : l'actif respire un peu plus
-    /// grand, Archive gonfle à l'arrivée des particules.
-    private func iconScale(tab: Int, selected: Bool) -> CGFloat {
-        if tab == 1 && archivePulse { return 1.22 }
-        return selected ? 1.07 : 1
-    }
-
-    /// L'unique entrée de capture, au centre exact de la barre :
-    /// disque plein net, + dessiné au cœur, rien d'autre — l'action
-    /// se lit en une seconde, sans libellé redondant (VoiceOver la
-    /// nomme). C'est de ce bouton que naît l'île de tri. Le moteur
-    /// Apple est préchauffé dès le toucher, avant même l'ouverture
-    /// de la feuille.
-    private var captureButton: some View {
-        ZStack {
-            Circle()
-                .fill(DS.primaryFill)
-                .frame(width: 52, height: 52)
-                .overlay {
-                    Circle()
-                        .strokeBorder(.black.opacity(0.08), lineWidth: 1)
-                }
-                .shadow(color: DS.accent.opacity(0.35), radius: 10, y: 4)
-                .scaleEffect(captureMenuOpen && !reduceMotion ? 1.08 : 1)
-            Image(systemName: captureMenuHighlight?.symbol ?? "plus")
-                .font(.system(size: 19, weight: .semibold))
-                .foregroundStyle(DS.primaryLabel)
-                .contentTransition(.symbolEffect(.replace))
-                .rotationEffect(.degrees(
-                    captureMenuOpen && captureMenuHighlight == nil && !reduceMotion ? 45 : 0
-                ))
-        }
-        .frame(width: 64, height: 52)
-        .contentShape(.rect)
-        .gesture(captureGesture)
-        .cadenceAnimation(DS.Motion.responsive, value: captureMenuOpen, reduceMotion: reduceMotion)
-        .cadenceAnimation(DS.Motion.responsive, value: captureMenuHighlight, reduceMotion: reduceMotion)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Nouvelle capture")
-        .accessibilityHint("Touchez pour écrire. Maintenez et glissez pour dicter, photographier ou scanner.")
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction { triggerCapture(.write) }
-        .accessibilityAction(named: "Dicter") { triggerCapture(.dictate) }
-        .accessibilityAction(named: "Photo") { triggerCapture(.photo) }
-        .accessibilityAction(named: "Scanner") { triggerCapture(.scan) }
-    }
-
-    /// Tap = Écrire, tout de suite. Maintenir = les actions
-    /// bourgeonnent en arc de verre liquide ; glisser sur une
-    /// bulle et relâcher déclenche, relâcher dans le vide annule.
-    private var captureGesture: some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { value in
-                if capturePressStart == nil {
-                    capturePressStart = Date()
-                    AppleModelService.prewarm()
-                }
-                let held = capturePressStart.map {
-                    Date().timeIntervalSince($0)
-                } ?? 0
-                if !captureMenuOpen, held > 0.26 || hypot(
-                    value.translation.width, value.translation.height
-                ) > 26 {
-                    withAnimation(reduceMotion ? DS.Motion.fade : .spring(duration: 0.45, bounce: 0.05)) {
-                        captureMenuOpen = true
-                    }
-                    if store.hapticsEnabled {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    }
-                }
-                if captureMenuOpen {
-                    let highlight = nearestCaptureMode(to: value.translation)
-                    if highlight != captureMenuHighlight {
-                        captureMenuHighlight = highlight
-                        if highlight != nil, store.hapticsEnabled {
-                            UISelectionFeedbackGenerator().selectionChanged()
-                        }
-                    }
-                }
-            }
-            .onEnded { _ in
-                let wasOpen = captureMenuOpen
-                let chosen = captureMenuHighlight
-                withAnimation(reduceMotion ? DS.Motion.fade : DS.Motion.responsive) {
-                    captureMenuOpen = false
-                    captureMenuHighlight = nil
-                }
-                capturePressStart = nil
-                if wasOpen {
-                    if let chosen { triggerCapture(chosen) }
-                } else {
-                    triggerCapture(.write)
-                }
-            }
-    }
-
-    private func triggerCapture(_ mode: CaptureMode) {
-        AppleModelService.prewarm()
-        captureMode = mode
-        showCapture = true
-        if store.hapticsEnabled {
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        }
-    }
-
-    /// Positions des bulles en arc au-dessus du blob, Écrire au
-    /// plus près du centre : le geste le plus rapide.
-    private func captureBubbleOffset(_ mode: CaptureMode) -> CGSize {
-        switch mode {
-        case .dictate: CGSize(width: -94, height: -54)
-        case .write: CGSize(width: -32, height: -98)
-        case .photo: CGSize(width: 32, height: -98)
-        case .scan: CGSize(width: 94, height: -54)
-        }
-    }
-
-    private func nearestCaptureMode(to translation: CGSize) -> CaptureMode? {
-        var best: (CaptureMode, CGFloat)?
-        for mode in CaptureMode.allCases {
-            let offset = captureBubbleOffset(mode)
-            let distance = hypot(
-                translation.width - offset.width,
-                translation.height - offset.height
-            )
-            if distance < 64, best == nil || distance < best!.1 {
-                best = (mode, distance)
-            }
-        }
-        return best?.0
-    }
-
-    /// Panneau long-press v14, repensé d'après Glass Action Menu
-    /// et Glass Mode Bar (SwiftPieces, réimplémenté) : voile de
-    /// fond qui assombrit proprement, quatre bulles de verre
-    /// proportionnées qui bourgeonnent en arc sans cônes, la
-    /// bulle visée se cerne de jaune et grandit, le + devient ×.
-    /// Jamais interactives au doigt : c'est le glisser depuis le
-    /// blob qui choisit, relâcher dans le vide annule.
-    @ViewBuilder
-    private var captureBuddingMenu: some View {
-        if captureMenuOpen {
-            GeometryReader { geometry in
-                let anchor = CGPoint(
-                    x: geometry.size.width / 2,
-                    y: geometry.size.height
-                        - geometry.safeAreaInsets.bottom
-                        - DS.bottomMargin - DS.tabBarHeight / 2
-                )
-                ZStack {
-                    Color.black.opacity(0.55)
-                        .ignoresSafeArea()
-                    // Indice discret, au-dessus de l'arc.
-                    Text(captureMenuHighlight?.label ?? "Glissez, puis relâchez")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, DS.Space.md)
-                        .frame(height: 30)
-                        .background(.black.opacity(0.45), in: .capsule)
-                        .overlay {
-                            Capsule().strokeBorder(
-                                .white.opacity(0.18), lineWidth: 1
-                            )
-                        }
-                        .position(x: anchor.x, y: anchor.y - 168)
-                        .contentTransition(.opacity)
-                        .animation(DS.Motion.fade, value: captureMenuHighlight)
-                    ForEach(Array(CaptureMode.allCases.enumerated()), id: \.element.id) { index, mode in
-                        let offset = captureBubbleOffset(mode)
-                        let highlighted = captureMenuHighlight == mode
-                        VStack(spacing: 2) {
-                            Image(systemName: mode.symbol)
-                                .font(.system(size: 18, weight: .medium))
-                            Text(mode.label)
-                                .font(.caption2.weight(.semibold))
-                        }
-                        .foregroundStyle(highlighted ? DS.primaryLabel : DS.ink)
-                        .frame(width: 60, height: 60)
-                        .background {
-                            if highlighted {
-                                Circle().fill(DS.primaryFill)
-                            }
-                        }
-                        .cadenceLiquidGlass(in: .circle)
-                        .overlay {
-                            Circle().strokeBorder(
-                                highlighted ? DS.accent : .white.opacity(0.14),
-                                lineWidth: highlighted ? 2 : 1
-                            )
-                            .allowsHitTesting(false)
-                        }
-                        .shadow(color: .black.opacity(0.35), radius: 12, y: 5)
-                        .scaleEffect(highlighted && !reduceMotion ? 1.16 : 1)
-                        .position(
-                            x: anchor.x + offset.width,
-                            y: anchor.y + offset.height
-                        )
-                        .transition(
-                            .scale(scale: 0.35, anchor: .bottom)
-                                .combined(with: .opacity)
-                                .combined(with: .offset(y: reduceMotion ? 0 : 18))
-                        )
-                        .animation(
-                            reduceMotion ? DS.Motion.fade
-                                : DS.Motion.island.delay(Double(index) * 0.04),
-                            value: captureMenuOpen
-                        )
-                        .animation(DS.Motion.responsive, value: highlighted)
-                    }
-                }
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-            .transition(.opacity)
-        }
-    }
-
-    private func announce(_ message: String) {
-        UIAccessibility.post(notification: .announcement, argument: message)
-    }
-}
-
-/// Icône du tri v12 : blob organique qui respire lentement,
-/// jaune douce, une étincelle au centre. On comprend en une
-/// seconde que Cadence travaille — fini l'essaim de points
-/// illisible au milieu de l'écran (constat v11).
-struct SortingBlobIcon: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
-
-    var body: some View {
-        Group {
-            if reduceMotion || scenePhase != .active {
-                blob(phase: 0.8)
-            } else {
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
-                    blob(phase: CGFloat(
-                        timeline.date.timeIntervalSinceReferenceDate * 1.4
-                    ))
-                }
-            }
-        }
-        .accessibilityHidden(true)
-    }
-
-    private func blob(phase: CGFloat) -> some View {
-        ZStack {
-            BlobShape(wobble: 0.09, phase: phase)
-                .fill(DS.accentSoft)
-            BlobShape(wobble: 0.07, phase: phase + 1.6)
-                .fill(DS.accent.opacity(0.55))
-                .scaleEffect(0.68)
-            Image(systemName: "sparkles")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(DS.primaryLabel)
-        }
-    }
-}
-
-/// Ruban de progression du tri : une vague liquide indéterminée
-/// qui traverse l'île, légère, sans pourcentage inventé.
-struct SortingRibbon: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
-
-    var body: some View {
-        GeometryReader { geometry in
-            let width = geometry.size.width
-            ZStack(alignment: .leading) {
-                Capsule().fill(DS.ink.opacity(0.10))
-                if reduceMotion || scenePhase != .active {
-                    Capsule().fill(DS.accent)
-                        .frame(width: width * 0.45)
-                } else {
-                    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
-                        let t = timeline.date.timeIntervalSinceReferenceDate
-                        let cycle = CGFloat(t.truncatingRemainder(dividingBy: 1.6) / 1.6)
-                        Capsule().fill(DS.accent)
-                            .frame(width: width * 0.38)
-                            .offset(x: (width * 1.38) * cycle - width * 0.38)
-                    }
-                }
-            }
-            .clipShape(.capsule)
-        }
-        .frame(height: 4)
-        .accessibilityHidden(true)
-    }
-}
-
-/// Col liquide entre le blob Capturer et une bulle du menu :
-/// large à la base, il s'amincit et casse près de la bulle.
-struct LiquidNeck: Shape {
-    let from: CGPoint
-    let to: CGPoint
-
-    func path(in rect: CGRect) -> Path {
-        let dx = to.x - from.x
-        let dy = to.y - from.y
-        let length = max(hypot(dx, dy), 1)
-        let perp = CGPoint(x: -dy / length, y: dx / length)
-        let baseHalf: CGFloat = 13
-        let tipHalf: CGFloat = 3.5
-        var path = Path()
-        path.move(to: CGPoint(
-            x: from.x + perp.x * baseHalf, y: from.y + perp.y * baseHalf
-        ))
-        path.addQuadCurve(
-            to: CGPoint(x: to.x + perp.x * tipHalf, y: to.y + perp.y * tipHalf),
-            control: CGPoint(
-                x: from.x + dx * 0.45 + perp.x * 6,
-                y: from.y + dy * 0.45 + perp.y * 6
-            )
-        )
-        path.addLine(to: CGPoint(
-            x: to.x - perp.x * tipHalf, y: to.y - perp.y * tipHalf
-        ))
-        path.addQuadCurve(
-            to: CGPoint(
-                x: from.x - perp.x * baseHalf, y: from.y - perp.y * baseHalf
-            ),
-            control: CGPoint(
-                x: from.x + dx * 0.45 - perp.x * 6,
-                y: from.y + dy * 0.45 - perp.y * 6
-            )
-        )
-        path.closeSubpath()
-        return path
     }
 }

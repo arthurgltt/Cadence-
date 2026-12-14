@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Métadonnées App Intents Cadence (v20) + injection dans l'IPA.
+"""Métadonnées App Intents Cadence (v23) + injection dans l'IPA.
 
 Sans `Metadata.appintents/extract.actionsdata` dans le bundle,
 Siri, Raccourcis et Spotlight ne découvrent aucun App Intent
@@ -20,10 +20,25 @@ fidèle aux exemples publics vérifiés le 2026-12-14 :
   1 = arrière-plan / 2 = premier plan, typeIdentifier
   primitive : 0 String, 1 Bool, 8 Date ; version.json).
 
+v21, corrections d'après les fichiers réels relus en public
+(notes techniques intents-mcp, 1 269 actions de macOS 27 ;
+recherche jot-mobile sur iOS 26.3) :
+- `categoryName` vit dans `descriptionMetadata`, pas à la
+  racine de l'action (v20 le plaçait au mauvais niveau) ;
+- `sideEffect` est présent sur toutes les actions réelles
+  (`null` ou un objet) : émis à `null` ;
+- le résumé de paramètres existe sous
+  `parameterSummary.formatString` (observé sur iOS 26.3) :
+  émis pour chaque action, miroir des `parameterSummary`
+  Swift. Sa forme complète reste non confirmée ; si le
+  système le rejette, c'est le premier champ à retirer.
+
 Principe : noyau propre et valide plutôt que champs devinés.
-`actionConfiguration` (résumé de paramètres) est omis, sa forme
-exacte n'étant pas confirmée par un exemple public ; le système
-affiche alors le titre de l'action et ses paramètres.
+Le script valide sa propre cohérence (phrases -> paramètres,
+raccourcis -> actions, entités/requêtes/énumérations
+référencées) avant d'écrire quoi que ce soit, et injecte
+dans une copie temporaire vérifiée avant de remplacer l'IPA :
+un échec ne corrompt jamais l'archive d'origine.
 
 Usage :
     inject-appintents.py [chemin/Cadence.ipa]
@@ -114,6 +129,7 @@ def action(
     category: str,
     parameters: list,
     open_app: bool,
+    summary: str,
     discoverable: bool = True,
     output_type: dict | None = None,
     keywords: list | None = None,
@@ -129,8 +145,10 @@ def action(
         "descriptionMetadata": {
             "descriptionText": localized(description),
             "searchKeywords": keywords or [],
+            "categoryName": category,
         },
-        "categoryName": category,
+        "parameterSummary": {"formatString": summary},
+        "sideEffect": None,
         "parameters": parameters,
         "isDiscoverable": discoverable,
         "visibilityMetadata": {
@@ -167,7 +185,7 @@ def app_metadata() -> dict:
             "CaptureNoteIntent",
             "Capturer dans Cadence",
             "Déchargez une pensée en vrac : Cadence la trie sur "
-            "l'appareil en tâches, rendez-vous, brouillons et notes datés.",
+            "l'appareil en tâches, rendez-vous, idées et listes et notes datés.",
             category="Capture",
             parameters=[
                 parameter(
@@ -180,6 +198,7 @@ def app_metadata() -> dict:
                 )
             ],
             open_app=False,
+            summary="Capturer ${text} dans Cadence",
             output_type=primitive(0),
             keywords=["note", "capture", "tâche", "organiser", "rappel"],
         ),
@@ -192,6 +211,7 @@ def app_metadata() -> dict:
             category="Consultation",
             parameters=[],
             open_app=False,
+            summary="Prochaine échéance dans Cadence",
             output_type=primitive(0),
             keywords=["échéance", "prochain", "rendez-vous"],
         ),
@@ -199,11 +219,11 @@ def app_metadata() -> dict:
             module,
             "TodaySummaryIntent",
             "Résumé du jour",
-            "Le brief du jour de Cadence, le même que sur "
-            "l'écran Aujourd'hui.",
+            "Le brief du jour de Cadence.",
             category="Consultation",
             parameters=[],
             open_app=False,
+            summary="Résumé du jour dans Cadence",
             output_type=primitive(0),
             keywords=["résumé", "jour", "brief", "aujourd'hui"],
         ),
@@ -212,7 +232,7 @@ def app_metadata() -> dict:
             "CompleteTaskIntent",
             "Terminer une tâche",
             "Marque une tâche Cadence comme terminée ; elle vit "
-            "ensuite dans l'Archive.",
+            "ensuite dans Notes, section Terminées.",
             category="Tâches",
             parameters=[
                 parameter(
@@ -226,30 +246,42 @@ def app_metadata() -> dict:
                 )
             ],
             open_app=False,
+            summary="Terminer ${task} dans Cadence",
             keywords=["terminer", "cocher", "fait"],
         ),
         "OpenCadenceIntent": action(
             module,
             "OpenCadenceIntent",
             "Ouvrir Cadence",
-            "Ouvre Cadence sur Aujourd'hui, l'Archive ou une "
-            "nouvelle capture.",
+            "Ouvre Cadence sur la page Jour ou sur la page Notes.",
             category="Navigation",
             parameters=[
                 parameter(
                     "destination",
-                    "Écran",
+                    "Page",
                     {
                         "linkEnumeration": {
                             "wrapper": {"typeName": "CadenceDestination"}
                         }
                     },
-                    description="L'écran à ouvrir.",
+                    description="La page à ouvrir.",
                     optional=True,
                 )
             ],
             open_app=True,
-            keywords=["ouvrir", "capture", "archive"],
+            summary="Ouvrir ${destination} dans Cadence",
+            keywords=["ouvrir", "écrire", "notes"],
+        ),
+        "OpenCaptureIntent": action(
+            module,
+            "OpenCaptureIntent",
+            "Écrire dans Cadence",
+            "Ouvre Cadence directement sur la page Écrire, curseur actif.",
+            category="Capture",
+            parameters=[],
+            open_app=True,
+            summary="Écrire dans Cadence",
+            keywords=["écrire", "capture", "nouvelle", "note"],
         ),
     }
 
@@ -333,24 +365,18 @@ def app_metadata() -> dict:
             "fullyQualifiedTypeName": "Cadence.CadenceDestination",
             "mangledTypeName": mangled(module, "CadenceDestination"),
             "mangledTypeNameByBundleIdentifier": {},
-            "displayTypeName": localized("Écran Cadence"),
+            "displayTypeName": localized("Page Cadence"),
             "cases": [
                 {
-                    "identifier": "today",
+                    "identifier": "write",
                     "displayRepresentation": {
-                        "title": localized("Aujourd'hui")
+                        "title": localized("Jour")
                     },
                 },
                 {
-                    "identifier": "archive",
+                    "identifier": "notes",
                     "displayRepresentation": {
-                        "title": localized("Archive")
-                    },
-                },
-                {
-                    "identifier": "capture",
-                    "displayRepresentation": {
-                        "title": localized("Nouvelle capture")
+                        "title": localized("Notes")
                     },
                 },
             ],
@@ -375,11 +401,11 @@ def app_metadata() -> dict:
             "phraseTemplates": [
                 "Note ${text} dans ${applicationName}",
                 "Capture ${text} dans ${applicationName}",
-                "Organise ${text} avec ${applicationName}",
+                "Dans ${applicationName}, note ${text}",
                 "Ajoute ${text} à ${applicationName}",
             ],
             "shortTitle": "Capturer",
-            "systemImageName": "plus.circle.fill",
+            "systemImageName": "square.and.pencil",
         },
         {
             "actionIdentifier": "NextDeadlineIntent",
@@ -405,19 +431,30 @@ def app_metadata() -> dict:
             "actionIdentifier": "CompleteTaskIntent",
             "phraseTemplates": [
                 "Termine ${task} dans ${applicationName}",
+                "Dans ${applicationName}, termine ${task}",
                 "Marque ${task} comme terminée dans ${applicationName}",
             ],
             "shortTitle": "Terminer une tâche",
             "systemImageName": "checkmark.circle.fill",
         },
         {
+            "actionIdentifier": "OpenCaptureIntent",
+            "phraseTemplates": [
+                "Écrire dans ${applicationName}",
+                "Nouvelle note ${applicationName}",
+                "Nouvelle capture ${applicationName}",
+            ],
+            "shortTitle": "Écrire",
+            "systemImageName": "square.and.pencil",
+        },
+        {
             "actionIdentifier": "OpenCadenceIntent",
             "phraseTemplates": [
                 "Ouvre ${applicationName}",
-                "Nouvelle capture ${applicationName}",
+                "Ouvre ${destination} dans ${applicationName}",
             ],
             "shortTitle": "Ouvrir Cadence",
-            "systemImageName": "sparkles",
+            "systemImageName": "house.fill",
         },
     ]
 
@@ -439,7 +476,7 @@ def app_metadata() -> dict:
 
 
 def widget_metadata() -> dict:
-    """Métadonnées de l'extension : contrôle Capturer et case
+    """Métadonnées de l'extension : contrôle Écrire et case
     interactive de la liste. Non découvrables dans Raccourcis,
     mais le système les exige pour exécuter ces intents."""
     module = "CadenceWidget"
@@ -447,18 +484,19 @@ def widget_metadata() -> dict:
         "OpenCaptureControlIntent": action(
             module,
             "OpenCaptureControlIntent",
-            "Capturer dans Cadence",
-            "Ouvre Cadence directement sur la capture.",
+            "Écrire dans Cadence",
+            "Ouvre Cadence directement sur la page Écrire.",
             category="Capture",
             parameters=[],
             open_app=True,
+            summary="Écrire dans Cadence",
             discoverable=False,
         ),
         "CompleteFromWidgetIntent": action(
             module,
             "CompleteFromWidgetIntent",
             "Terminer depuis le widget",
-            "Termine une tâche depuis la liste du widget.",
+            "Termine une tâche depuis la liste du widget Cadence.",
             category="Tâches",
             parameters=[
                 parameter(
@@ -469,6 +507,7 @@ def widget_metadata() -> dict:
                 )
             ],
             open_app=False,
+            summary="Terminer une tâche depuis le widget",
             discoverable=False,
         ),
     }
@@ -488,10 +527,54 @@ def widget_metadata() -> dict:
     }
 
 
+def validate(name: str, metadata: dict) -> None:
+    """Cohérence interne avant écriture : une phrase qui
+    référence un paramètre inexistant, un raccourci vers une
+    action absente ou une entité non déclarée doivent faire
+    échouer le build ici, pas silencieusement sur l'iPhone."""
+    import re
+
+    actions = metadata["actions"]
+    entities = metadata["entities"]
+    queries = metadata["queries"]
+    enums = {entry["identifier"] for entry in metadata["enums"]}
+    for identifier, entry in actions.items():
+        assert entry["identifier"] == identifier, (name, identifier)
+        params = {param["name"] for param in entry["parameters"]}
+        summary = entry["parameterSummary"]["formatString"]
+        for ref in re.findall(r"\$\{(\w+)\}", summary):
+            assert ref in params, (name, identifier, "summary", ref)
+        for param in entry["parameters"]:
+            value_type = param["valueType"]
+            if "entity" in value_type:
+                entity = value_type["entity"]["wrapper"]["typeName"]
+                assert entity in entities, (name, identifier, entity)
+                query = param.get("queryIdentifier")
+                assert query in queries, (name, identifier, query)
+            if "linkEnumeration" in value_type:
+                enum = value_type["linkEnumeration"]["wrapper"]["typeName"]
+                assert enum in enums, (name, identifier, enum)
+    for entity in entities.values():
+        query = entity["defaultQueryIdentifier"].split(".")[-1]
+        assert query in queries, (name, "defaultQuery", query)
+        assert queries[query]["entityType"] == entity["typeName"]
+    for shortcut in metadata["autoShortcuts"]:
+        identifier = shortcut["actionIdentifier"]
+        assert identifier in actions, (name, "shortcut", identifier)
+        params = {p["name"] for p in actions[identifier]["parameters"]}
+        for phrase in shortcut["phraseTemplates"]:
+            assert "${applicationName}" in phrase, (name, phrase)
+            for ref in re.findall(r"\$\{(\w+)\}", phrase):
+                assert ref == "applicationName" or ref in params, (
+                    name, identifier, phrase, ref,
+                )
+
+
 def write_metadata() -> dict:
     """Écrit les fichiers source versionnés, retourne les chemins."""
     written = {}
     for name, metadata in (("app", app_metadata()), ("widget", widget_metadata())):
+        validate(name, metadata)
         directory = os.path.join(METADATA_DIR, name, "Metadata.appintents")
         os.makedirs(directory, exist_ok=True)
         # Une ligne JSON UTF-8, comme le fichier généré par Xcode.
@@ -508,12 +591,23 @@ def write_metadata() -> dict:
 
 
 def inject(ipa_path: str, metadata_dirs: dict) -> None:
-    """Ajoute Metadata.appintents dans l'app et l'extension."""
+    """Ajoute Metadata.appintents dans l'app et l'extension.
+
+    Travaille sur une copie temporaire vérifiée, puis remplace
+    l'IPA d'un seul geste : un échec en cours de route laisse
+    l'archive d'origine intacte."""
+    import shutil
+
     targets = {
         "app": "Payload/Cadence.app/Metadata.appintents",
         "widget": "Payload/Cadence.app/PlugIns/CadenceWidget.appex"
         "/Metadata.appintents",
     }
+    with zipfile.ZipFile(ipa_path) as archive:
+        names = archive.namelist()
+    assert any(name.endswith("CadenceWidget.appex/Info.plist") for name in names), (
+        "extension widget absente de l'IPA : injection refusée"
+    )
     with tempfile.TemporaryDirectory() as staging:
         for name, target in targets.items():
             destination = os.path.join(staging, target)
@@ -525,17 +619,22 @@ def inject(ipa_path: str, metadata_dirs: dict) -> None:
                     os.path.join(destination, filename), "wb"
                 ) as sink:
                     sink.write(source.read())
+        working = os.path.join(staging, "Cadence.ipa")
+        shutil.copyfile(ipa_path, working)
         # zip met à jour l'archive en place, autres entrées intactes.
         subprocess.run(
-            ["zip", "-q", "-r", os.path.abspath(ipa_path), "Payload"],
+            ["zip", "-q", "-r", working, "Payload"],
             cwd=staging,
             check=True,
         )
+        verify(working)
+        os.replace(working, ipa_path)
 
 
 def verify(ipa_path: str) -> None:
     with zipfile.ZipFile(ipa_path) as archive:
         names = archive.namelist()
+        assert len(names) == len(set(names)), "entrées dupliquées dans l'IPA"
         for required in (
             "Payload/Cadence.app/Metadata.appintents/extract.actionsdata",
             "Payload/Cadence.app/Metadata.appintents/version.json",
@@ -569,8 +668,7 @@ def main() -> int:
         print(f"IPA introuvable, injection sautée : {ipa_path}")
         return 1
     inject(ipa_path, metadata_dirs)
-    print(f"Injecté dans {ipa_path} :")
-    verify(ipa_path)
+    print(f"Injecté et vérifié dans {ipa_path}")
     return 0
 
 

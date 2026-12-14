@@ -71,6 +71,9 @@ final class CaptureEngine {
     /// pilotées par la vue racine qui possède le coordinateur).
     private(set) var landingIDs: [UUID] = []
     private(set) var landingToken = 0
+    /// Capture dont les cartes viennent de se déposer (v27) :
+    /// la scène de glyphes attend ce signal précis, pas un autre.
+    private(set) var landingCaptureID: UUID?
     /// Onglet d'où la capture est partie : la recomposition vise ses
     /// cartes là, ou attend proprement dans le nid si l'utilisateur
     /// est ailleurs.
@@ -255,6 +258,12 @@ final class CaptureEngine {
         // en cas de bug. Le perdant est abandonné, jamais attendu —
         // c'est le correctif du blocage v9 (« Cadence trie »
         // pendant des minutes).
+        // Notes actives pour le prompt (v23) : mise à jour
+        // plutôt que doublon. Les provisoires de cette capture
+        // sont en organisation, donc hors contexte.
+        let existingItems = store.data.items.filter {
+            $0.status == .accepted || $0.status == .pending
+        }
         let outcome = try? await Deadline.run(
             seconds: Self.hardDeadlineSeconds,
             onTimeout: { LlamaEngine.shared.cancel() }
@@ -263,7 +272,8 @@ final class CaptureEngine {
                 from: text,
                 captureID: captureID,
                 modelPath: modelPath,
-                status: targetStatus
+                status: targetStatus,
+                existingItems: existingItems
             )
         }
         let resolved = outcome ?? AIService.ExtractionOutcome(
@@ -277,16 +287,19 @@ final class CaptureEngine {
             fallbackReason: "délai maximal dépassé"
         )
 
-        var finalIDs = provisionalIDs
+        let deposit: AppStore.DepositOutcome
         if resolved.items.isEmpty {
-            store.finalizeProvisional(ids: provisionalIDs, status: targetStatus)
+            deposit = store.finalizeProvisional(
+                ids: provisionalIDs, status: targetStatus
+            )
         } else {
-            finalIDs = store.replaceProvisional(
+            deposit = store.replaceProvisional(
                 captureID: capture.id,
                 provisionalIDs: provisionalIDs,
                 with: resolved.items
             )
         }
+        let finalIDs = deposit.finalIDs
 
         let elapsed = ContinuousClock.now - started
         recordLastSort(
@@ -305,24 +318,24 @@ final class CaptureEngine {
         }
 
         await land(
-            captureID: capture.id, finalIDs: finalIDs, status: targetStatus
+            captureID: capture.id, deposit: deposit, status: targetStatus
         )
     }
 
     /// Atterrissage commun : les cartes sont dans la liste,
     /// l'essaim quitte le nid et s'y recompose, toast d'annulation.
     private func land(
-        captureID: UUID, finalIDs: [UUID], status: ItemStatus
+        captureID: UUID,
+        deposit: AppStore.DepositOutcome,
+        status: ItemStatus
     ) async {
         setPhase(.atterrissage, for: captureID)
         landingOriginTab = sessions.first { $0.id == captureID }?.originTab
             ?? currentTab
-        landingIDs = finalIDs
+        landingIDs = deposit.finalIDs
+        landingCaptureID = captureID
         landingToken += 1
-        showToast(
-            captureID: captureID, itemIDs: finalIDs,
-            count: finalIDs.count, status: status
-        )
+        showToast(captureID: captureID, deposit: deposit, status: status)
         if status == .accepted {
             Task { _ = await store.requestNotificationAuthorization() }
         }
@@ -333,16 +346,26 @@ final class CaptureEngine {
     private var toastQueue: [AppStore.Toast] = []
     private var toastTask: Task<Void, Never>?
 
+    /// Toast de capture v23 : « 1 note », « N notes »,
+    /// « 1 note mise à jour »… et Annuler pendant 5 s.
+    /// L'annulation restaure aussi les notes mises à jour.
     private func showToast(
-        captureID: UUID, itemIDs: [UUID], count: Int, status: ItemStatus
+        captureID: UUID,
+        deposit: AppStore.DepositOutcome,
+        status: ItemStatus
     ) {
-        let message = status == .pending
-            ? (count > 1 ? "\(count) cartes à valider" : "1 carte à valider")
-            : (count > 1 ? "Organisé · \(count) cartes rangées" : "Organisé · 1 carte rangée")
+        let message = CaptureDeposit.toastMessage(
+            createdCount: deposit.createdIDs.count,
+            updatedCount: deposit.updatedIDs.count,
+            pending: status == .pending
+        )
         toastQueue.append(
             AppStore.Toast(
                 message: message, captureID: captureID,
-                itemIDs: itemIDs, duration: 6
+                itemIDs: deposit.finalIDs,
+                createdIDs: deposit.createdIDs,
+                previousSnapshots: deposit.previousSnapshots,
+                duration: 5
             )
         )
         guard toastTask == nil else { return }
@@ -353,7 +376,7 @@ final class CaptureEngine {
                 // à la mise en file.
                 toast.createdAt = Date()
                 self.store.toast = toast
-                try? await Task.sleep(for: .seconds(6))
+                try? await Task.sleep(for: .seconds(toast.duration))
                 if self.store.toast == toast {
                     self.store.toast = nil
                 }

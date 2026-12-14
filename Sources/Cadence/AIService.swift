@@ -15,9 +15,13 @@ enum AIService {
             var detail: String
             var date: String?
             var priority: String
+            /// Passage source exact proposé par le modèle (v23),
+            /// revérifié contre la capture par le validateur.
+            var sourceExcerpt: String
 
             enum CodingKeys: String, CodingKey {
                 case k, kind, t, title, d, detail, date, p, priority
+                case s, sourceExcerpt, excerpt, source
             }
 
             init(from decoder: Decoder) throws {
@@ -35,6 +39,11 @@ enum AIService {
                 priority = try container.decodeIfPresent(String.self, forKey: .p)
                     ?? container.decodeIfPresent(String.self, forKey: .priority)
                     ?? "n"
+                sourceExcerpt = try container.decodeIfPresent(String.self, forKey: .s)
+                    ?? container.decodeIfPresent(String.self, forKey: .sourceExcerpt)
+                    ?? container.decodeIfPresent(String.self, forKey: .excerpt)
+                    ?? container.decodeIfPresent(String.self, forKey: .source)
+                    ?? ""
             }
         }
         var items: [ExtractedItem]
@@ -51,16 +60,17 @@ enum AIService {
         }
     }
 
-    /// Grammaire compacte (v11) : clés d'une lettre, quatre champs
-    /// seulement. La priorité a disparu du schéma : le modèle n'a
-    /// pas à la deviner, une urgence explicite est restaurée par le
-    /// validateur depuis le fragment source. Le détail reste, car
-    /// il porte le message des brouillons, le résumé des notes et
-    /// la liste des courses.
+    /// Grammaire compacte (v11, passage source en v23) : clés
+    /// d'une lettre. La priorité a disparu du schéma : le modèle
+    /// n'a pas à la deviner, une urgence explicite est restaurée
+    /// par le validateur depuis le fragment source. Le détail
+    /// reste, car il porte le message à envoyer, le résumé des
+    /// notes et la liste des courses. `s` est le passage source
+    /// exact, revérifié mot pour mot par le validateur.
     static let extractionGrammar = #"""
     root ::= "{" ws "\"i\"" ws ":" ws "[" ws (item (ws "," ws item)*)? ws "]" ws "}"
-    item ::= "{" ws "\"k\"" ws ":" ws kind ws "," ws "\"t\"" ws ":" ws string ws "," ws "\"d\"" ws ":" ws string ws "," ws "\"date\"" ws ":" ws (string | "null") ws "}"
-    kind ::= "\"t\"" | "\"e\"" | "\"b\"" | "\"n\""
+    item ::= "{" ws "\"k\"" ws ":" ws kind ws "," ws "\"t\"" ws ":" ws string ws "," ws "\"d\"" ws ":" ws string ws "," ws "\"date\"" ws ":" ws (string | "null") ws "," ws "\"s\"" ws ":" ws string ws "}"
+    kind ::= "\"t\"" | "\"e\"" | "\"n\"" | "\"i\"" | "\"l\""
     string ::= "\"" ( [^"\\\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F]{4}) )* "\""
     ws ::= [ \t\n]*
     """#
@@ -79,10 +89,12 @@ enum AIService {
     - N'invente rien : ni sujet, ni personne, ni date, ni heure absents du texte. Un contexte (« Évaluation en fin de semaine : ») n'est pas une carte : il s'applique à chaque sujet suivant.
     - Une date annoncée gouverne les sujets qui la suivent jusqu'à la prochaine date ; une date après des sujets vaut pour eux. « jeudi j'ai allemand et histoire, mercredi j'ai anglais » : allemand et histoire jeudi, anglais mercredi.
     - Un mot gouvernant (« Évaluation de… », « deux évaluations en… », « faire… », « réviser… ») s'applique à chaque sujet suivant, même elliptique.
-    - "k" : "t" action, "e" rendez-vous, "b" message à envoyer, "n" information à retenir.
+    - "k" : "t" action à faire (y compris un message à envoyer), "e" événement daté, "n" information à retenir, "i" idée, "l" liste d'éléments cochables (courses, affaires à prendre). Pas tout en "t" : un énoncé sans action est "n", une piste ouverte est "i", une énumération d'articles est "l".
     - "t" : titre court reformulé à l'infinitif, sans date, sans « j'ai », sans « je dois », sans « il faut », sans fragment brut. « je dois réviser de l'allemand et de l'histoire » = « Réviser l'allemand » + « Réviser l'histoire ». « des courses à faire » = « Faire les courses ».
-    - "d" : "" sauf si utile : pour "b" le message complet prêt à envoyer, pour "n" le résumé fidèle, pour les courses la liste.
+    - "d" : "" sauf si utile : pour un message à envoyer le texte complet prêt, pour "n"/"i" le contenu fidèle, pour "l" les éléments un par ligne.
     - "date" : copie la date ISO de la table Dates pour l'expression qui gouverne la carte ; aucune expression, null. Ne calcule jamais une date.
+    - "s" : le passage exact du Texte qui justifie la carte, copié mot pour mot, le plus court possible ; jamais reformulé, jamais tout le Texte s'il y a plusieurs cartes. Introuvable : "".
+    - Notes existantes : si le Texte concerne une note déjà là (même sujet, date ou détail qui change), reprends son titre EXACT et son type pour la mettre à jour au lieu d'en créer une deuxième. Ne renvoie jamais une note existante que le Texte ne mentionne pas.
     """
 
     /// Exemples au format réel exact : structures de l'utilisateur —
@@ -91,20 +103,30 @@ enum AIService {
     static let systemExamples = """
     Exemples :
     Dates : vendredi = 2026-12-18 ; jeudi = 2026-12-17 ; mercredi = 2026-12-16
+    Notes existantes : aucune
     Texte : « Évaluation en fin de semaine : vendredi j'ai sciences de l'ingénieur et mathématiques, jeudi j'ai allemand et histoire et mercredi j'ai anglais »
-    Réponse : {"i":[{"k":"t","t":"Évaluation de sciences de l'ingénieur","d":"","date":"2026-12-18"},{"k":"t","t":"Évaluation de mathématiques","d":"","date":"2026-12-18"},{"k":"t","t":"Évaluation d'allemand","d":"","date":"2026-12-17"},{"k":"t","t":"Évaluation d'histoire","d":"","date":"2026-12-17"},{"k":"t","t":"Évaluation d'anglais","d":"","date":"2026-12-16"}]}
+    Réponse : {"i":[{"k":"t","t":"Évaluation de sciences de l'ingénieur","d":"","date":"2026-12-18","s":"vendredi j'ai sciences de l'ingénieur"},{"k":"t","t":"Évaluation de mathématiques","d":"","date":"2026-12-18","s":"mathématiques"},{"k":"t","t":"Évaluation d'allemand","d":"","date":"2026-12-17","s":"jeudi j'ai allemand"},{"k":"t","t":"Évaluation d'histoire","d":"","date":"2026-12-17","s":"histoire"},{"k":"t","t":"Évaluation d'anglais","d":"","date":"2026-12-16","s":"mercredi j'ai anglais"}]}
     Dates : jeudi = 2026-12-17 ; mercredi = 2026-12-16
+    Notes existantes : aucune
     Texte : « deux évaluations en maths et en histoire pour jeudi, anglais pour mercredi »
-    Réponse : {"i":[{"k":"t","t":"Évaluation de maths","d":"","date":"2026-12-17"},{"k":"t","t":"Évaluation d'histoire","d":"","date":"2026-12-17"},{"k":"t","t":"Évaluation d'anglais","d":"","date":"2026-12-16"}]}
+    Réponse : {"i":[{"k":"t","t":"Évaluation de maths","d":"","date":"2026-12-17","s":"deux évaluations en maths"},{"k":"t","t":"Évaluation d'histoire","d":"","date":"2026-12-17","s":"en histoire pour jeudi"},{"k":"t","t":"Évaluation d'anglais","d":"","date":"2026-12-16","s":"anglais pour mercredi"}]}
     Dates : vendredi = 2026-12-18 ; jeudi = 2026-12-17
+    Notes existantes : aucune
     Texte : « pour vendredi, faire les sciences de l'ingénieur et les mathématiques, et pour jeudi l'allemand »
-    Réponse : {"i":[{"k":"t","t":"Faire les sciences de l'ingénieur","d":"","date":"2026-12-18"},{"k":"t","t":"Faire les mathématiques","d":"","date":"2026-12-18"},{"k":"t","t":"Faire l'allemand","d":"","date":"2026-12-17"}]}
+    Réponse : {"i":[{"k":"t","t":"Faire les sciences de l'ingénieur","d":"","date":"2026-12-18","s":"pour vendredi, faire les sciences de l'ingénieur"},{"k":"t","t":"Faire les mathématiques","d":"","date":"2026-12-18","s":"les mathématiques"},{"k":"t","t":"Faire l'allemand","d":"","date":"2026-12-17","s":"pour jeudi l'allemand"}]}
     Dates : mardi = 2026-12-15 ; jeudi = 2026-12-17
+    Notes existantes : aucune
     Texte : « j'ai des courses à faire pour mardi et pour jeudi je dois réviser de l'allemand et de l'histoire »
-    Réponse : {"i":[{"k":"t","t":"Faire les courses","d":"","date":"2026-12-15"},{"k":"t","t":"Réviser l'allemand","d":"","date":"2026-12-17"},{"k":"t","t":"Réviser l'histoire","d":"","date":"2026-12-17"}]}
+    Réponse : {"i":[{"k":"t","t":"Faire les courses","d":"","date":"2026-12-15","s":"j'ai des courses à faire pour mardi"},{"k":"t","t":"Réviser l'allemand","d":"","date":"2026-12-17","s":"pour jeudi je dois réviser de l'allemand"},{"k":"t","t":"Réviser l'histoire","d":"","date":"2026-12-17","s":"de l'histoire"}]}
     Dates : demain = 2026-12-14 ; mardi 12h30 = 2026-12-15T12:30
-    Texte : « faire les courses demain : lait, pain et œufs, répondre à Sophie que c'est validé, déjeuner avec Paul mardi 12h30 »
-    Réponse : {"i":[{"k":"t","t":"Faire les courses","d":"Lait, pain et œufs","date":"2026-12-14"},{"k":"b","t":"Réponse à Sophie","d":"Bonjour Sophie, c'est validé de mon côté. Merci !","date":null},{"k":"e","t":"Déjeuner avec Paul","d":"","date":"2026-12-15T12:30"}]}
+    Notes existantes : aucune
+    Texte : « faire les courses demain : lait, pain et œufs, répondre à Sophie que c'est validé, déjeuner avec Paul mardi 12h30, idée : un carnet de vol partagé, noter que le code du portail est 4821 »
+    Réponse : {"i":[{"k":"l","t":"Courses","d":"Lait\nPain\nŒufs","date":"2026-12-14","s":"faire les courses demain : lait, pain et œufs"},{"k":"t","t":"Répondre à Sophie","d":"Bonjour Sophie, c'est validé de mon côté. Merci !","date":null,"s":"répondre à Sophie que c'est validé"},{"k":"e","t":"Déjeuner avec Paul","d":"","date":"2026-12-15T12:30","s":"déjeuner avec Paul mardi 12h30"},{"k":"i","t":"Carnet de vol partagé","d":"","date":null,"s":"idée : un carnet de vol partagé"},{"k":"n","t":"Code du portail","d":"4821","date":null,"s":"noter que le code du portail est 4821"}]}
+    Dates : vendredi = 2026-12-18
+    Notes existantes :
+    - [t] Évaluation d'histoire — 2026-12-15
+    Texte : « finalement l'évaluation d'histoire est vendredi »
+    Réponse : {"i":[{"k":"t","t":"Évaluation d'histoire","d":"","date":"2026-12-18","s":"l'évaluation d'histoire est vendredi"}]}
     """
 
     /// Préfixe stable du moteur local (mis en cache KV, décodé une
@@ -159,11 +181,21 @@ enum AIService {
         captureID: UUID,
         modelPath: String,
         status: ItemStatus,
+        existingItems: [ActionItem] = [],
         now: Date = Date()
     ) async -> ExtractionOutcome {
         let started = ContinuousClock.now
         let table = LocalParser.dateTable(from: captureText, now: now)
         let dateLine = table.isEmpty ? "aucune" : table
+        // Notes actives bornées (v23) : le modèle reprend le
+        // titre exact d'une note concernée pour la mettre à
+        // jour ; le dépôt déterministe tranche ensuite.
+        let existingContext = ExtractionValidator.existingNotesContext(
+            existingItems, captureText: captureText, now: now
+        )
+        let existingLine = existingContext == "aucune"
+            ? "Notes existantes : aucune"
+            : "Notes existantes :\n" + existingContext
         var reasons: [String] = []
 
         func fallback() -> ExtractionOutcome {
@@ -205,6 +237,7 @@ enum AIService {
                     await AppleModelService.extract(
                         text: captureText,
                         dateTable: dateLine,
+                        existingContext: existingLine,
                         captureID: captureID,
                         status: status
                     )
@@ -248,12 +281,15 @@ enum AIService {
                 ) {
                     try await LlamaEngine.shared.load(modelPath: modelPath)
                     let suffix = "Dates : \(dateLine)\n"
+                        + existingLine + "\n"
                         + "Texte : « " + captureText
                         + " »<|im_end|>\n<|im_start|>assistant\n<think></think>"
                     let clauseCount = LocalParser.clauses(
                         from: captureText, now: now
                     ).count
-                    let tokenBudget = min(512, max(144, 56 + clauseCount * 56))
+                    // Passage source compris (v23) : chaque carte
+                    // recopie son fragment, le budget suit.
+                    let tokenBudget = min(768, max(192, 64 + clauseCount * 72))
                     let raw = try await LlamaEngine.shared.generate(
                         prefix: extractionPrefix,
                         suffix: suffix,
@@ -298,7 +334,9 @@ enum AIService {
             guard !FragmentCleaner.isParasiteTitle(title) else { return nil }
             let kind: ItemKind = switch extracted.kind {
             case "e", "event": .event
-            case "b", "draft": .draft
+            case "b", "draft": .note
+            case "i", "idea": .idea
+            case "l", "list": .list
             case "n", "note": .note
             default: .task
             }
@@ -308,6 +346,11 @@ enum AIService {
             if kind == .task || kind == .event {
                 detail = cleanedDetail(detail, title: title, date: date)
             }
+            // Passage proposé borné dès le parse ; le validateur
+            // le revérifie mot pour mot contre la capture et
+            // rejette tout ce qui n'y figure pas (v23).
+            let excerpt = extracted.sourceExcerpt
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             return ActionItem(
                 kind: kind,
                 title: title,
@@ -316,7 +359,8 @@ enum AIService {
                 priority: Priority(label: extracted.priority),
                 status: status,
                 captureID: captureID,
-                isProvisional: false
+                isProvisional: false,
+                sourceExcerpt: excerpt.count <= 1000 ? excerpt : ""
             )
         }
     }

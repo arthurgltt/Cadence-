@@ -1,6 +1,6 @@
 # AGENTS.md — règles de développement Cadence
 
-Ce fichier s'adresse aux développeurs et aux modèles IA qui reprennent le projet. Lisez-le entièrement avant de modifier le code, ainsi que [README.md](README.md) et [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Les commentaires `v2`…`v20` dans le code sont des traces de prototypage interne : ils documentent des régressions réelles. Ne les supprimez pas en masse ; ils expliquent pourquoi le code est ainsi.
+Ce fichier s'adresse aux développeurs et aux modèles IA qui reprennent le projet. Lisez-le entièrement avant de modifier le code, ainsi que [README.md](README.md) et [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Les commentaires `v2`…`v31` dans le code sont des traces de prototypage interne : ils documentent des régressions réelles. Ne les supprimez pas en masse ; ils expliquent pourquoi le code est ainsi.
 
 ## Produit
 
@@ -20,10 +20,10 @@ Ce fichier s'adresse aux développeurs et aux modèles IA qui reprennent le proj
 
 ## Design
 
-- Identité **noir profond / blanc / jaune signature** (accent `#FFC729` environ, voir `DesignSystem.swift`). Le jaune est un signal, pas un fond : capture, sélection, éclats de particules. Aucun bleu système décoratif.
-- Formes organiques « galet », cartes douces, typographie éditoriale (New York pour le brief, SF pour l'interface), SF Symbols uniquement, aucune police embarquée.
-- Barre du bas : capsule de verre nette, Aujourd'hui / Capturer au centre exact / Archive, pilule de sélection pleine encre qui glisse, Capturer en cercle jaune. Réglages s'ouvre depuis l'en-tête, pas depuis la barre.
-- **Particules signature** : désintégration de la note à l'envoi, organisation non bloquante, recomposition aux emplacements exacts des cartes, complétion en particules vers l'icône Archive. Rien de permanent au repos : aucune animation d'ambiance qui coûte de la fluidité ou de la batterie.
+- Identité **monochrome blanc / gris / noir** (voir `DesignSystem.swift`), SF uniquement, aucune police embarquée. Seule exception colorée : le fond de caractères teintés (baleine ASCII, teintes désaturées).
+- Deux onglets Jour / Notes, dock de verre flottant, Capturer central bourgeonnant, Réglages en engrenage discret. Bulle de saisie flottante ancrée au clavier, un tap pour écrire.
+- **Glyphes signature** : les caractères de la capture forment un courant, se séparent par note et se recomposent aux positions réelles du titre, à l'emplacement exact de la ligne. Tout précalculé avant la formation ; aucune allocation ni layout par frame pendant la pose.
+- Fond baleine ASCII adapté d'ASCII Lab (MIT, © 2026 Aleksandr Sapozhkov, attribution dans le code et le README) : rendu borné, pause pendant scène/bulle/détail, statique en Reduce Motion.
 - Le tri ne montre jamais le texte brut en attente et ne bloque jamais la navigation. L'état de réflexion reste calme et lisible.
 - Sombre et clair au même niveau de finition. Contrastes vérifiés dans les deux thèmes.
 - Dynamic Type, VoiceOver, Réduire les animations et Réduire la transparence sont des exigences, pas des options. Toute animation a un équivalent calme.
@@ -46,7 +46,7 @@ Avant toute livraison :
 swiftc -O Sources/Cadence/Models.swift Sources/Cadence/LocalParser.swift \
   Sources/Cadence/ExtractionValidator.swift Sources/Cadence/Deadline.swift \
   Tools/ExtractionTests/main.swift -o /tmp/extraction-tests
-/tmp/extraction-tests   # attendu : TOUT PASSE — 120 vérifications
+/tmp/extraction-tests   # attendu : TOUT PASSE — 173 vérifications
 ```
 
 - Toute modification de `LocalParser`, `ExtractionValidator`, du prompt ou de la grammaire ajoute ou adapte des cas dans le banc. Un cas réel qui a échoué en test devient un cas de régression permanent.

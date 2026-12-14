@@ -40,9 +40,12 @@ func hour(_ date: Date?) -> Int? {
 }
 func item(
     _ kind: ItemKind, _ title: String, detail: String = "",
-    date: Date? = nil, hasTime: Bool = false
+    date: Date? = nil, hasTime: Bool = false, excerpt: String = ""
 ) -> ActionItem {
-    ActionItem(kind: kind, title: title, detail: detail, date: date, hasTime: hasTime)
+    ActionItem(
+        kind: kind, title: title, detail: detail, date: date,
+        hasTime: hasTime, sourceExcerpt: excerpt
+    )
 }
 func modelDate(_ day: Int, _ hour: Int = 9, _ minute: Int = 0) -> Date {
     calendar.date(from: DateComponents(
@@ -126,13 +129,13 @@ check(day(LocalParser.detectDate("avant le 18/12", now: now)?.date) == 18, "18/1
 // MARK: 7. Brouillon : pas d'échéance inventée, détail généré conservé
 print("7. Brouillon")
 let r7 = validate(
-    [item(.draft, "Réponse à Sophie",
+    [item(.note, "Réponse à Sophie",
           detail: "Bonjour Sophie, c'est validé de mon côté. Merci !",
           date: modelDate(14), hasTime: true)],
     "répondre à Sophie que c'est validé"
 )
 check(r7.count == 1 && r7[0].date == nil && !r7[0].detail.isEmpty,
-      "brouillon sans échéance, message conservé")
+      "note sans échéance, message conservé")
 
 // MARK: 8. Détail inventé sur une tâche : retiré
 print("8. Détail inventé")
@@ -598,17 +601,17 @@ check(clauses26f.count == 2
 let result26f = validate([
     item(.task, "Faire les courses", detail: "Lait, pain et œufs",
          date: modelDate(14)),
-    item(.draft, "Réponse à Sophie",
+    item(.note, "Réponse à Sophie",
          detail: "Bonjour Sophie, c'est validé de mon côté. Merci !"),
 ], capture26f)
 check(result26f.count == 2
         && result26f[0].detail == "Lait, pain et œufs"
-        && result26f[1].kind == .draft && result26f[1].date == nil,
-      "modèle courses + brouillon : rien de réinjecté, détail conservé")
+        && result26f[1].kind == .note && result26f[1].date == nil,
+      "modèle courses + note : rien de réinjecté")
 let clauses26g = LocalParser.clauses(
     from: "acheter du lait, du pain et des œufs demain", now: now)
 check(clauses26g.count == 1 && day(clauses26g[0].date) == 14
-        && clauses26g[0].detail == "Du pain, des œufs",
+        && clauses26g[0].detail == "Du lait, du pain, des œufs",
       "« acheter du lait, du pain… demain » → 1 carte datée — obtenu \(clauses26g.map { "\($0.title)|\($0.detail)" })")
 
 // Date en queue : propagation aux sujets nus seulement.
@@ -646,6 +649,349 @@ let clauses27b = LocalParser.clauses(
 check(clauses27b.map(\.title) == ["Appeler Marc", "Préparer le rapport"]
         && clauses27b.map { day($0.date) } == [14, 18],
       "« il faut… / je vais… » reformulés — obtenu \(clauses27b.map(\.title))")
+
+
+// MARK: 28. Types v22 — note, idée, liste, événement, pas tout tâche
+print("28. Types v22")
+let ideaClauses = LocalParser.clauses(
+    from: "idée : un carnet de vol partagé", now: now)
+check(ideaClauses.first?.kind == .idea,
+      "idée détectée — obtenu \(ideaClauses.map { "\($0.kind)" })")
+let idea2 = LocalParser.clauses(
+    from: "et si on automatisait les révisions", now: now)
+check(idea2.first?.kind == .idea, "« et si on… » = idée")
+let noteClauses = LocalParser.clauses(
+    from: "noter que le code du portail est 4821", now: now)
+check(noteClauses.first?.kind == .note, "note détectée")
+let statement = LocalParser.clauses(
+    from: "le portail est au fond de la cour", now: now)
+check(statement.first?.kind == .note,
+      "énoncé sans action = note, pas tâche — obtenu \(statement.map { "\($0.kind)" })")
+let listItems = ExtractionValidator.deterministicItems(
+    captureText: "faire les courses demain : lait, pain et œufs",
+    captureID: UUID(), status: .accepted, now: now)
+check(listItems.count == 1 && listItems[0].kind == .list
+        && listItems[0].checklist.map(\.title) == ["Lait", "Pain", "Œufs"]
+        && day(listItems[0].date) == 14,
+      "courses = liste cochable datée — obtenu \(listItems.map { "\($0.kind)|\($0.checklist.map(\.title))" })")
+let buyItems = ExtractionValidator.deterministicItems(
+    captureText: "acheter du lait, du pain et des œufs demain",
+    captureID: UUID(), status: .accepted, now: now)
+check(buyItems.count == 1 && buyItems[0].kind == .list
+        && buyItems[0].checklist.count == 3,
+      "« acheter… » = liste de 3 — obtenu \(buyItems.map { "\($0.kind)|\($0.checklist.map(\.title))" })")
+let eventClauses = LocalParser.clauses(
+    from: "déjeuner avec Paul mardi 12h30", now: now)
+check(eventClauses.first?.kind == .event, "événement détecté")
+let replyItems = ExtractionValidator.deterministicItems(
+    captureText: "répondre à Sophie que c'est validé",
+    captureID: UUID(), status: .accepted, now: now)
+check(replyItems.first?.kind == .task,
+      "message à envoyer = tâche (plus de brouillon)")
+// Migration legacy : draft JSON -> note, texte conservé.
+let legacyJSON = """
+{"id":"\(UUID().uuidString)","kind":"draft","title":"Réponse à Sophie","detail":"Bonjour Sophie","hasTime":false,"priority":1,"status":"accepted","createdAt":0,"isProvisional":false}
+"""
+let legacy = try? JSONDecoder().decode(
+    ActionItem.self, from: Data(legacyJSON.utf8))
+check(legacy?.kind == .note && legacy?.detail == "Bonjour Sophie",
+      "draft legacy décode en note, texte conservé")
+// Liste modèle validée : entrées conservées, date souveraine.
+let modelList = validate([
+    ActionItem(kind: .list, title: "Courses",
+               detail: "Lait\nPain\nŒufs", date: modelDate(14)),
+], "faire les courses demain : lait, pain et œufs")
+check(modelList.count == 1 && modelList[0].kind == .list
+        && modelList[0].checklist.count == 3
+        && day(modelList[0].date) == 14,
+      "liste modèle validée, checklist intacte")
+
+
+// MARK: 29. Passage source exact (v23)
+print("29. Passage source exact : vérifié, jamais inventé")
+let capture29 = "évaluation d'histoire jeudi, appeler Marc demain"
+let r29 = validate([
+    item(.task, "Évaluation d'histoire", date: modelDate(17),
+         excerpt: "évaluation d'histoire jeudi"),
+    item(.task, "Appeler Marc", date: modelDate(14),
+         excerpt: "APPELER marc DEMAIN"),
+], capture29)
+check(r29.count == 2
+        && r29[0].sourceExcerpt == "évaluation d'histoire jeudi",
+      "passage exact stocké tel quel — obtenu « \(r29.first?.sourceExcerpt ?? "") »")
+check(r29.count == 2 && r29[1].sourceExcerpt == "appeler Marc demain",
+      "casse différente tolérée, forme réelle du texte stockée — obtenu « \(r29.last?.sourceExcerpt ?? "") »")
+// Accents absents côté modèle : retrouvé, forme source gardée.
+check(SourceExcerpt.resolve(
+        candidate: "evaluation d'histoire jeudi", in: capture29)
+        == "évaluation d'histoire jeudi",
+      "accents tolérés pour retrouver, passage réel stocké")
+// Passage inventé : rejeté, repli sur le fragment déterministe.
+let r29b = validate([
+    item(.task, "Évaluation d'histoire", date: modelDate(17),
+         excerpt: "évaluation de physique vendredi"),
+], capture29)
+check(r29b.first?.sourceExcerpt == "évaluation d'histoire jeudi",
+      "passage inventé rejeté, fragment réel retrouvé — obtenu « \(r29b.first?.sourceExcerpt ?? "") »")
+check(SourceExcerpt.resolve(
+        candidate: "physique vendredi", in: capture29).isEmpty,
+      "sous-chaîne absente → vide, jamais stockée")
+// Passage exact mais d'un autre sujet : écarté au profit de la clause.
+let r29c = validate([
+    item(.task, "Évaluation d'histoire", date: modelDate(17),
+         excerpt: "appeler Marc demain"),
+], capture29)
+check(r29c.first?.sourceExcerpt == "évaluation d'histoire jeudi",
+      "passage exact mais hors sujet écarté — obtenu « \(r29c.first?.sourceExcerpt ?? "") »")
+// Tout le texte renvoyé pour chaque carte : rejeté, fragment court.
+let capture29d = "pour vendredi faire les sciences de l'ingénieur et les mathématiques, "
+    + "pour jeudi faire allemand et histoire, pour mercredi anglais, "
+    + "appeler Marc demain, envoyer le contrat à Léa avant vendredi, "
+    + "faire les courses demain lait pain œufs fromage beurre café"
+let r29d = validate([
+    item(.task, "Faire l'histoire", date: modelDate(17),
+         excerpt: capture29d),
+], capture29d)
+check(!(r29d.first?.sourceExcerpt.isEmpty ?? true)
+        && (r29d.first?.sourceExcerpt.count ?? 999) < capture29d.count
+        && capture29d.contains(r29d.first?.sourceExcerpt ?? "∅"),
+      "tout le texte rejeté, fragment borné retrouvé — obtenu « \(r29d.first?.sourceExcerpt ?? "") »")
+check(SourceExcerpt.resolve(
+        candidate: String(repeating: "histoire ", count: 60),
+        in: capture29).isEmpty,
+      "passage énorme (> 280) rejeté")
+// Provisoire et déterministe : excerpt = fragment d'origine vérifié.
+let prov29 = LocalParser.provisionalItems(
+    from: capture29, captureID: UUID(), now: now)
+check(!prov29.isEmpty && prov29.allSatisfy {
+        !$0.sourceExcerpt.isEmpty && capture29.contains($0.sourceExcerpt)
+      },
+      "provisoires : passage d'origine exact — obtenu \(prov29.map(\.sourceExcerpt))")
+let det29 = ExtractionValidator.deterministicItems(
+    captureText: capture26, captureID: UUID(), status: .accepted, now: now)
+check(det29.count == 5 && det29.allSatisfy {
+        !$0.sourceExcerpt.isEmpty && capture26.contains($0.sourceExcerpt)
+      },
+      "déterministe : 5 passages exacts — obtenu \(det29.map(\.sourceExcerpt))")
+// Données anciennes sans sourceExcerpt : décodage tolérant, aller-retour.
+let legacy29 = """
+{"id":"\(UUID().uuidString)","kind":"task","title":"Évaluation d'histoire","detail":"","hasTime":false,"priority":1,"status":"accepted","createdAt":0,"isProvisional":false,"checklist":[]}
+"""
+let decoded29 = try? JSONDecoder().decode(
+    ActionItem.self, from: Data(legacy29.utf8))
+check(decoded29?.sourceExcerpt == "",
+      "ancienne donnée sans sourceExcerpt → vide, sans perte")
+let roundTrip29 = decoded29.flatMap { original -> ActionItem? in
+    var copy = original
+    copy.sourceExcerpt = "évaluation d'histoire jeudi"
+    guard let data = try? JSONEncoder().encode(copy) else { return nil }
+    return try? JSONDecoder().decode(ActionItem.self, from: data)
+}
+check(roundTrip29?.sourceExcerpt == "évaluation d'histoire jeudi",
+      "sourceExcerpt survit à l'aller-retour JSON")
+
+// MARK: 30. Déduplication / mise à jour au dépôt (v23)
+print("30. Dépôt : mise à jour plutôt que doublon")
+let oldCaptureID = UUID()
+let newCaptureID = UUID()
+var existing30 = item(.task, "Évaluation d'histoire", date: modelDate(15),
+                      excerpt: "évaluation d'histoire le 15")
+existing30.captureID = oldCaptureID
+let incoming30 = item(.task, "evaluation d'Histoire !", date: modelDate(18),
+                      excerpt: "l'évaluation d'histoire est vendredi")
+let deposit30 = CaptureDeposit.deposit(
+    existing: [existing30], incoming: [incoming30], captureID: newCaptureID)
+check(deposit30.items.count == 1
+        && deposit30.createdIDs.isEmpty
+        && deposit30.updatedIDs == [existing30.id],
+      "histoire 15 → 18 : une seule note, mise à jour — obtenu \(deposit30.items.count)")
+check(day(deposit30.items.first?.date) == 18
+        && deposit30.items.first?.id == existing30.id
+        && deposit30.items.first?.title == "Évaluation d'histoire"
+        && deposit30.items.first?.captureID == newCaptureID
+        && deposit30.items.first?.sourceExcerpt
+            == "l'évaluation d'histoire est vendredi",
+      "date, passage et capture mis à jour, identité conservée")
+check(deposit30.previousSnapshots.first.map { day($0.date) } == 15,
+      "instantané antérieur conservé pour l'annulation")
+// Même capture, deux fois le même titre à deux dates : les deux.
+let deposit30b = CaptureDeposit.deposit(
+    existing: [],
+    incoming: [
+        item(.task, "Évaluation d'histoire", date: modelDate(17)),
+        item(.task, "Évaluation d'histoire", date: modelDate(18)),
+    ],
+    captureID: newCaptureID)
+check(deposit30b.items.count == 2 && deposit30b.createdIDs.count == 2,
+      "même capture, même titre, deux dates → deux notes")
+let r30b = validate([
+    item(.task, "Évaluation d'histoire", date: modelDate(17),
+         excerpt: "évaluation d'histoire jeudi"),
+    item(.task, "Évaluation d'histoire", date: modelDate(18),
+         excerpt: "évaluation d'histoire vendredi"),
+], "évaluation d'histoire jeudi et évaluation d'histoire vendredi")
+check(r30b.count == 2
+        && Set(r30b.map { day($0.date) ?? -1 }) == [17, 18],
+      "validateur : même titre deux dates conservés — obtenu \(r30b.map { day($0.date) ?? -1 })")
+// Existant + même capture en double : un mis à jour, un créé.
+let deposit30c = CaptureDeposit.deposit(
+    existing: [existing30],
+    incoming: [
+        item(.task, "Évaluation d'histoire", date: modelDate(17)),
+        item(.task, "Évaluation d'histoire", date: modelDate(18)),
+    ],
+    captureID: newCaptureID)
+check(deposit30c.items.count == 2
+        && deposit30c.updatedIDs.count == 1
+        && deposit30c.createdIDs.count == 1,
+      "existant visé une seule fois par capture, second créé")
+// Familles de type : tâche → événement met à jour, note non.
+let deposit30d = CaptureDeposit.deposit(
+    existing: [existing30],
+    incoming: [item(.event, "Évaluation d'histoire", date: modelDate(18))],
+    captureID: newCaptureID)
+check(deposit30d.items.count == 1
+        && deposit30d.items.first?.kind == .event,
+      "même famille tâche/événement → mise à jour")
+var note30 = item(.note, "Évaluation d'histoire")
+note30.captureID = oldCaptureID
+let deposit30e = CaptureDeposit.deposit(
+    existing: [note30],
+    incoming: [item(.task, "Évaluation d'histoire", date: modelDate(18))],
+    captureID: newCaptureID)
+check(deposit30e.items.count == 2,
+      "note et tâche de même titre → deux notes, pas de fusion")
+// Terminée : jamais ressuscitée. Générique : jamais fusionné.
+var done30 = existing30
+done30.status = .done
+let deposit30f = CaptureDeposit.deposit(
+    existing: [done30], incoming: [incoming30], captureID: newCaptureID)
+check(deposit30f.items.count == 2 && deposit30f.createdIDs.count == 1,
+      "note terminée non ressuscitée, nouvelle occurrence créée")
+var courses30 = ActionItem(kind: .list, title: "Courses",
+                           detail: "Lait\nPain")
+courses30.captureID = oldCaptureID
+let deposit30g = CaptureDeposit.deposit(
+    existing: [courses30],
+    incoming: [ActionItem(kind: .list, title: "Courses",
+                          detail: "Œufs\nCafé")],
+    captureID: newCaptureID)
+check(deposit30g.items.count == 2,
+      "titre générique « Courses » jamais fusionné")
+// Mention sans date ni détail : rien n'est effacé.
+var detailed30 = existing30
+detailed30.detail = "Chapitre 4"
+let deposit30h = CaptureDeposit.deposit(
+    existing: [detailed30],
+    incoming: [item(.task, "Évaluation d'histoire")],
+    captureID: newCaptureID)
+check(day(deposit30h.items.first?.date) == 15
+        && deposit30h.items.first?.detail == "Chapitre 4",
+      "mention sans date/détail : échéance et détail conservés")
+// Checklist : entrées cochées préservées à titre égal.
+var list30 = ActionItem(kind: .list, title: "Courses du marché",
+                        detail: "Lait\nPain")
+list30.captureID = oldCaptureID
+list30.checklist[0].isDone = true
+let deposit30i = CaptureDeposit.deposit(
+    existing: [list30],
+    incoming: [ActionItem(kind: .list, title: "Courses du marché",
+                          detail: "Lait\nŒufs")],
+    captureID: newCaptureID)
+check(deposit30i.items.count == 1
+        && deposit30i.items.first?.checklist.map(\.title) == ["Lait", "Œufs"]
+        && deposit30i.items.first?.checklist.first?.isDone == true,
+      "checklist mise à jour, entrée cochée préservée")
+
+// MARK: 31. Annulation du dépôt (v23)
+print("31. Annulation : état antérieur restauré")
+let undone30 = CaptureDeposit.undo(
+    items: deposit30.items,
+    createdIDs: deposit30.createdIDs,
+    previousSnapshots: deposit30.previousSnapshots)
+check(undone30.count == 1
+        && undone30.first?.id == existing30.id
+        && day(undone30.first?.date) == 15
+        && undone30.first?.captureID == oldCaptureID
+        && undone30.first?.sourceExcerpt == "évaluation d'histoire le 15",
+      "undo restaure la date antérieure (15) et l'état exact")
+let mixed31 = CaptureDeposit.deposit(
+    existing: [existing30],
+    incoming: [
+        item(.task, "Évaluation d'histoire", date: modelDate(18)),
+        item(.task, "Appeler Marc", date: modelDate(14)),
+    ],
+    captureID: newCaptureID)
+let undone31 = CaptureDeposit.undo(
+    items: mixed31.items,
+    createdIDs: mixed31.createdIDs,
+    previousSnapshots: mixed31.previousSnapshots)
+check(mixed31.items.count == 2 && undone31.count == 1
+        && day(undone31.first?.date) == 15,
+      "undo mixte : création retirée, mise à jour restaurée")
+
+// MARK: 32. Toast de capture (v23)
+print("32. Toast")
+check(CaptureDeposit.toastMessage(createdCount: 1, updatedCount: 0,
+                                  pending: false) == "1 note",
+      "1 note")
+check(CaptureDeposit.toastMessage(createdCount: 3, updatedCount: 0,
+                                  pending: false) == "3 notes",
+      "N notes")
+check(CaptureDeposit.toastMessage(createdCount: 0, updatedCount: 1,
+                                  pending: false) == "1 note mise à jour",
+      "mise à jour seule")
+check(CaptureDeposit.toastMessage(createdCount: 2, updatedCount: 1,
+                                  pending: false) == "3 notes · 1 mise à jour",
+      "créations + mise à jour")
+
+// MARK: 33. Notes existantes transmises au modèle (v23)
+print("33. Contexte des notes existantes, borné")
+var many33: [ActionItem] = (0..<60).map { index in
+    item(.task, "Sujet numéro \(index)", date: modelDate(18))
+}
+many33.append(existing30)
+var done33 = item(.task, "Évaluation de physique", date: modelDate(16))
+done33.status = .done
+many33.append(done33)
+let context33 = ExtractionValidator.existingNotesContext(
+    many33, captureText: "l'évaluation d'histoire est vendredi", now: now)
+let lines33 = context33.split(separator: "\n")
+check(lines33.count <= 40,
+      "contexte borné à 40 notes — obtenu \(lines33.count)")
+check(lines33.first?.contains("Évaluation d'histoire") == true
+        && lines33.first?.contains("2026-12-15") == true,
+      "note concernée en tête, titre et échéance — obtenu « \(lines33.first ?? "") »")
+check(!context33.contains("Évaluation de physique"),
+      "notes terminées hors contexte")
+check(ExtractionValidator.existingNotesContext(
+        [], captureText: "x", now: now) == "aucune",
+      "aucune note active → « aucune »")
+
+
+// MARK: 34. Capture exacte v25 — grammaire des élisions (v26)
+print("34. « Évaluation d'histoire, d'anglais et d'allemand… »")
+let capture34 = "Évaluation d'histoire, d'anglais et d'allemand pour jeudi et pour vendredi mathématiques et sciences de l'ingénieur"
+let result34 = validate([], capture34)
+for expected in ["Évaluation d'histoire", "Évaluation d'anglais",
+                 "Évaluation d'allemand", "Évaluation de mathématiques",
+                 "Évaluation de sciences de l'ingénieur"] {
+    check(result34.contains { $0.title == expected },
+          "« \(expected) » — obtenu \(result34.map(\.title))")
+}
+check(!result34.contains { $0.title.contains("de d'") },
+      "jamais « de d' » dans un titre")
+check(FragmentCleaner.title(prefix: "Évaluation", subject: "d'anglais")
+        == "Évaluation d'anglais",
+      "sujet déjà élidé → élision unique")
+check(FragmentCleaner.reformulatedTitle(
+        "Évaluation de d'anglais", governing: "Évaluation")
+        == "Évaluation d'anglais",
+      "titre modèle fautif normalisé")
+check(FragmentCleaner.reformulatedTitle(
+        "Évaluation de l'histoire", governing: nil)
+        == "Évaluation d'histoire",
+      "« de l' » normalisé après nom gouvernant")
 
 print(failures == 0
     ? "\nTOUT PASSE — \(checks) vérifications"

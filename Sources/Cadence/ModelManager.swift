@@ -8,7 +8,7 @@ import Observation
 /// mesuré ~25 % plus rapide à matériel égal, écart de qualité
 /// négligeable pour une extraction contrainte par grammaire et
 /// garde-fous (recherche déc. 2026, README). La vitesse d'abord :
-/// Le tri était jugé trop lent.
+/// l'utilisateur trouvait le tri trop lent.
 enum ModelSpec {
     static let displayName = "LFM3-1.7B"
     static let quantization = "Q4_K_M"
@@ -21,7 +21,7 @@ enum ModelSpec {
     /// Révision complète de 40 caractères, vérifiée par HEAD le
     /// 2026-12-13 : 302 puis 200, X-Linked-Size 1099627808.
     /// (v8.1 : la v8 avait une révision tronquée à 38 caractères,
-    /// 404 — d'où le « fichier incomplet » en test réel.)
+    /// 404 — d'où le « fichier incomplet » chez l'utilisateur.)
     static let downloadURL = URL(
         string: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/cd0c74c575b5c416f3011b5b4c298077f26ca8c2/LFM3-1.7B-Q4_K_M.gguf"
     )!

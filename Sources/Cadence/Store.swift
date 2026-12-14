@@ -32,6 +32,15 @@ final class AppStore {
     var hapticsEnabled: Bool {
         didSet { UserDefaults.standard.set(hapticsEnabled, forKey: "hapticsEnabled") }
     }
+    /// Effets sonores générés (v24) : activés par défaut,
+    /// catégorie ambient — muets en mode silencieux.
+    var soundsEnabled: Bool {
+        didSet { UserDefaults.standard.set(soundsEnabled, forKey: "soundsEnabled") }
+    }
+    /// Ambiance générative douce (v24) : désactivée par défaut.
+    var ambienceEnabled: Bool {
+        didSet { UserDefaults.standard.set(ambienceEnabled, forKey: "ambienceEnabled") }
+    }
     var dailyReminderEnabled: Bool {
         didSet {
             UserDefaults.standard.set(dailyReminderEnabled, forKey: "dailyReminderEnabled")
@@ -91,6 +100,15 @@ final class AppStore {
         /// remet la carte exactement à sa place, pas en fin
         /// de liste (annulation v17, revue en entier).
         var deletedIndex: Int?
+        /// Capture v23 : cartes réellement créées par le dépôt
+        /// (sous-ensemble de `itemIDs`, qui porte aussi les
+        /// mises à jour). Vide avec `previousSnapshots` vide =
+        /// ancien toast, tout `itemIDs` est une création.
+        var createdIDs: [UUID] = []
+        /// Capture v23 : instantanés des notes mises à jour
+        /// par le dépôt, restaurés à l'identique par
+        /// `undoCapture` (date antérieure comprise).
+        var previousSnapshots: [ActionItem] = []
         /// Naissance et durée : l'anneau de la pilule Annuler
         /// (Undo Pill) se vide exactement sur cette horloge.
         var createdAt: Date = Date()
@@ -123,6 +141,8 @@ final class AppStore {
         let defaults = UserDefaults.standard
         appearance = Appearance(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .system
         hapticsEnabled = defaults.object(forKey: "hapticsEnabled") as? Bool ?? true
+        soundsEnabled = defaults.object(forKey: "soundsEnabled") as? Bool ?? true
+        ambienceEnabled = defaults.object(forKey: "ambienceEnabled") as? Bool ?? false
         dailyReminderEnabled = defaults.object(forKey: "dailyReminderEnabled") as? Bool ?? false
         dailyReminderHour = defaults.object(forKey: "dailyReminderHour") as? Int ?? 8
         dailyReminderMinute = defaults.object(forKey: "dailyReminderMinute") as? Int ?? 0
@@ -235,6 +255,26 @@ final class AppStore {
                 }
             }
         }
+        // v22 : une ancienne tâche courses avec liste en détail
+        // devient une vraie liste cochable. Les brouillons sont
+        // déjà devenus des notes au décodage (Models.swift).
+        for index in data.items.indices {
+            let item = data.items[index]
+            if item.kind == .list, item.checklist.isEmpty, !item.detail.isEmpty {
+                data.items[index].checklist =
+                    ChecklistEntry.entries(fromDetail: item.detail)
+                data.items[index].detail = ""
+                changed = true
+            } else if item.kind == .task,
+                      item.title.lowercased().contains("courses"),
+                      item.detail.contains(",") {
+                data.items[index].kind = .list
+                data.items[index].checklist =
+                    ChecklistEntry.entries(fromDetail: item.detail)
+                data.items[index].detail = ""
+                changed = true
+            }
+        }
         if changed { save() }
     }
 
@@ -307,7 +347,7 @@ final class AppStore {
             date: item.date,
             hasTime: item.hasTime,
             isHighPriority: item.priority == .high,
-            isEvent: item.kind == .event
+            isEvent: !item.kind.isCheckable
         )
     }
 
@@ -361,63 +401,104 @@ final class AppStore {
             .sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
     }
 
-    /// Tâches et rendez-vous du jour (validés), dans l'ordre chronologique.
+    /// Aujourd'hui : daté du jour (tous types), en retard
+    /// cochable, et tâche/liste sans date — ce qui demande
+    /// une action maintenant. Note et idée sans date vivent
+    /// en Bibliothèque, pas dans la journée.
     var todayItems: [ActionItem] {
         let calendar = Calendar.current
         return acceptedItems.filter { item in
-            guard item.kind == .task || item.kind == .event else { return false }
-            guard let date = item.date else { return item.kind == .task }
+            guard let date = item.date else {
+                return item.kind == .task || item.kind == .list
+            }
             if calendar.isDateInToday(date) { return true }
-            // Une tâche en retard reste à faire ; un rendez-vous passé
-            // est terminé de fait, il vit dans l'Archive.
-            return item.kind == .task && date < Date()
+            return item.kind.isCheckable && date < Date()
         }
     }
 
-    /// Éléments à venir après aujourd'hui.
+    /// Le Fil : tout le daté après aujourd'hui, tous types.
     var upcomingItems: [ActionItem] {
-        let calendar = Calendar.current
-        let tomorrow = calendar.startOfDay(for: calendar.date(byAdding: .day, value: 1, to: Date()) ?? Date())
-        return acceptedItems.filter { item in
-            guard item.kind == .task || item.kind == .event,
-                  let date = item.date else { return false }
-            return date >= tomorrow
-        }
-    }
-
-    /// À venir proche (7 jours) : la part d'Aujourd'hui qui regarde devant,
-    /// sans dupliquer toute l'Archive.
-    var upcomingSoonItems: [ActionItem] {
         let calendar = Calendar.current
         let tomorrow = calendar.startOfDay(
             for: calendar.date(byAdding: .day, value: 1, to: Date()) ?? Date()
         )
-        let horizon = calendar.date(byAdding: .day, value: 8, to: calendar.startOfDay(for: Date()))
-            ?? .distantFuture
         return acceptedItems.filter { item in
-            guard item.kind == .task || item.kind == .event,
-                  let date = item.date else { return false }
-            return date >= tomorrow && date < horizon
+            guard let date = item.date else { return false }
+            return date >= tomorrow
         }
     }
 
-    /// Archive : tout ce qui a été organisé et terminé, du plus récent
-    /// au plus ancien. Aujourd'hui est la vue du jour ; l'Archive est
-    /// l'historique complet et cherchable — un seul endroit par information.
-    var archiveItems: [ActionItem] {
-        data.items
-            .filter { $0.status == .accepted || $0.status == .done }
-            .sorted { $0.createdAt > $1.createdAt }
-    }
+    var upcomingSoonItems: [ActionItem] { upcomingItems }
 
-    var draftsAndNotes: [ActionItem] {
-        acceptedItems.filter { $0.kind == .draft || $0.kind == .note }
+    /// Bibliothèque, actifs : ce qui n'est ni aujourd'hui ni
+    /// dans le Fil — notes, idées, listes et tâches sans date
+    /// déjà rangées ailleurs exclues, événements passés.
+    /// Terminé est séparé, jamais mélangé aux actifs.
+    var libraryItems: [ActionItem] {
+        let placed = Set(todayItems.map(\.id) + upcomingItems.map(\.id))
+        return acceptedItems
+            .filter { !placed.contains($0.id) }
+            .sorted { $0.createdAt > $1.createdAt }
     }
 
     var doneItems: [ActionItem] {
         data.items
             .filter { $0.status == .done }
             .sorted { $0.createdAt > $1.createdAt }
+    }
+
+    // MARK: Lecture Notes (v23 : Écrire / Notes seulement)
+    //
+    // `todayItems`, `upcomingItems`, `libraryItems` et `brief`
+    // restent tels quels : le widget (instantané partagé) et
+    // les App Intents les lisent. La vue Notes consomme les
+    // lectures ci-dessous, qui partitionnent les notes rangées
+    // sans doublon ni oubli : jour, futur par date, sans date,
+    // passé ; les terminées restent séparées (`doneItems`).
+
+    /// Jour : aujourd'hui et retards cochables (= `todayItems`).
+    var notesToday: [ActionItem] { todayItems }
+
+    /// Futur daté, par date croissante (= `upcomingItems`).
+    var notesUpcoming: [ActionItem] { upcomingItems }
+
+    /// Sans date et hors du jour (notes et idées), récentes d'abord.
+    var notesUndated: [ActionItem] {
+        let placed = Set(todayItems.map(\.id))
+        return acceptedItems
+            .filter { $0.date == nil && !placed.contains($0.id) }
+            .sorted { $0.createdAt > $1.createdAt }
+    }
+
+    /// Datées passées hors du jour (événements, notes),
+    /// plus récentes d'abord.
+    var notesPast: [ActionItem] {
+        let placed = Set(todayItems.map(\.id) + upcomingItems.map(\.id))
+        return acceptedItems
+            .filter { $0.date != nil && !placed.contains($0.id) }
+            .sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+    }
+
+    /// Toutes les notes rangées, dans l'ordre de lecture v23 :
+    /// jour, futur par date, sans date, passé. Terminées à
+    /// part (`doneItems`), jamais mélangées.
+    var notesOrdered: [ActionItem] {
+        notesToday + notesUpcoming + notesUndated + notesPast
+    }
+
+    /// Lieu de destination d'un élément rangé (v23 : deux
+    /// onglets, 0 Écrire, 1 Notes). Tout ce qui se dépose va
+    /// dans Notes ; la recomposition vise l'onglet 1.
+    func destinationTab(for item: ActionItem) -> Int {
+        _ = item
+        return 1
+    }
+
+    /// Capture source d'un élément, pour la ligne
+    /// « depuis votre capture de 19:44 » sur chaque ligne.
+    func capture(for item: ActionItem) -> CaptureRecord? {
+        guard let captureID = item.captureID else { return nil }
+        return data.captures.first { $0.id == captureID }
     }
 
     // MARK: - Mutations
@@ -447,15 +528,27 @@ final class AppStore {
         }
     }
 
-    /// Le modèle a fini : les cartes provisoires d'une capture sont
-    /// remplacées par les cartes enrichies, au même endroit du flux.
-    /// Si le modèle n'a rien trouvé de mieux, les provisoires deviennent
-    /// définitives telles quelles.
+    /// Résultat d'un dépôt final (v23) : ce qui a été créé,
+    /// ce qui a été mis à jour, et les instantanés antérieurs
+    /// pour l'annulation. Le toast et `undoCapture` en vivent.
+    struct DepositOutcome: Equatable {
+        var finalIDs: [UUID] = []
+        var createdIDs: [UUID] = []
+        var updatedIDs: [UUID] = []
+        var previousSnapshots: [ActionItem] = []
+    }
+
+    /// Le modèle a fini : les cartes provisoires d'une capture
+    /// sont remplacées par les cartes enrichies. Dépôt v23 :
+    /// une carte qui reprend le titre exact d'une note active
+    /// la met à jour au lieu de la doubler (règle exacte dans
+    /// `CaptureDeposit`), les autres sont créées.
+    @discardableResult
     func replaceProvisional(
         captureID: UUID,
         provisionalIDs: [UUID],
         with enriched: [ActionItem]
-    ) -> [UUID] {
+    ) -> DepositOutcome {
         let createdAt = data.items.first { provisionalIDs.contains($0.id) }?.createdAt ?? Date()
         data.items.removeAll { provisionalIDs.contains($0.id) }
         var final = enriched.filter {
@@ -464,42 +557,100 @@ final class AppStore {
         for index in final.indices {
             final[index].createdAt = createdAt
         }
-        data.items.append(contentsOf: final)
-        save()
-        for item in final {
-            Task { await refreshNotification(for: item) }
-        }
-        return final.map(\.id)
+        return deposit(final, captureID: captureID)
     }
 
-    /// Les provisoires se déposent nettoyées (modèle sans résultat,
-    /// en échec ou en timeout) : jamais de scorie, jamais de perte.
-    func finalizeProvisional(ids: [UUID], status: ItemStatus) {
-        for index in data.items.indices where ids.contains(data.items[index].id) {
-            data.items[index].isProvisional = false
-            data.items[index].status = status
-            let item = data.items[index]
-            if item.kind == .task || item.kind == .event {
-                data.items[index].detail = FragmentCleaner.cleanedDetail(
-                    item.detail, title: item.title
+    /// Les provisoires se déposent nettoyées (modèle sans
+    /// résultat, en échec ou en timeout) : jamais de scorie,
+    /// jamais de perte — et même dépôt v23 que le chemin
+    /// modèle, mise à jour comprise.
+    @discardableResult
+    func finalizeProvisional(
+        ids: [UUID], status: ItemStatus
+    ) -> DepositOutcome {
+        var final = data.items.filter { ids.contains($0.id) }
+        guard let captureID = final.first?.captureID else {
+            // Sans capture d'origine (ne devrait pas arriver) :
+            // dépôt sur place, rien ne reste en organisation.
+            for index in data.items.indices
+            where ids.contains(data.items[index].id) {
+                data.items[index].isProvisional = false
+                data.items[index].status = status
+            }
+            save()
+            return DepositOutcome(
+                finalIDs: final.map(\.id), createdIDs: final.map(\.id)
+            )
+        }
+        data.items.removeAll { ids.contains($0.id) }
+        for index in final.indices {
+            final[index].isProvisional = false
+            final[index].status = status
+            if final[index].kind == .task || final[index].kind == .event {
+                final[index].detail = FragmentCleaner.cleanedDetail(
+                    final[index].detail, title: final[index].title
                 )
             }
         }
-        save()
-        for item in data.items where ids.contains(item.id) {
-            Task { await refreshNotification(for: item) }
-        }
+        final.removeAll { FragmentCleaner.isParasiteTitle($0.title) }
+        return deposit(final, captureID: captureID)
     }
 
-    /// Annulation d'une capture depuis le toast : cartes + capture retirées.
+    /// Dépôt commun : déduplication/mise à jour déterministe,
+    /// persistance, rappels reprogrammés pour les cartes
+    /// déposées (créées et mises à jour).
+    private func deposit(
+        _ final: [ActionItem], captureID: UUID
+    ) -> DepositOutcome {
+        let result = CaptureDeposit.deposit(
+            existing: data.items, incoming: final, captureID: captureID
+        )
+        data.items = result.items
+        save()
+        for item in data.items where result.finalIDs.contains(item.id) {
+            Task { await refreshNotification(for: item) }
+        }
+        return DepositOutcome(
+            finalIDs: result.finalIDs,
+            createdIDs: result.createdIDs,
+            updatedIDs: result.updatedIDs,
+            previousSnapshots: result.previousSnapshots
+        )
+    }
+
+    /// Annulation d'une capture depuis le toast (v23) :
+    /// créations retirées, notes mises à jour restaurées à
+    /// l'identique (état antérieur, date comprise), capture
+    /// retirée, rappels reprogrammés sur l'état restauré.
+    /// Ancien toast sans instantanés : tout est création.
     func undoCapture(_ toast: Toast) {
-        for id in toast.itemIDs {
+        let createdIDs = toast.createdIDs.isEmpty
+            && toast.previousSnapshots.isEmpty
+            ? toast.itemIDs
+            : toast.createdIDs
+        for id in createdIDs {
             UNUserNotificationCenter.current()
                 .removePendingNotificationRequests(withIdentifiers: [id.uuidString])
         }
-        data.items.removeAll { toast.itemIDs.contains($0.id) }
+        data.items = CaptureDeposit.undo(
+            items: data.items,
+            createdIDs: createdIDs,
+            previousSnapshots: toast.previousSnapshots
+        )
         data.captures.removeAll { $0.id == toast.captureID }
         dismissToast()
+        save()
+        for snapshot in toast.previousSnapshots {
+            Task { await refreshNotification(for: snapshot) }
+        }
+    }
+
+    func toggleChecklistEntry(_ entryID: UUID, in item: ActionItem) {
+        guard let index = data.items.firstIndex(where: { $0.id == item.id }),
+              let entryIndex = data.items[index].checklist
+                .firstIndex(where: { $0.id == entryID })
+        else { return }
+        data.items[index].checklist[entryIndex].isDone.toggle()
         save()
     }
 
@@ -511,11 +662,11 @@ final class AppStore {
     }
 
     /// Toast d'annulation d'une complétion (v14) : la carte a
-    /// disparu vers l'Archive, on peut la faire revenir quelques
+    /// disparu vers la Bibliothèque, on peut la faire revenir quelques
     /// secondes. Un seul toast à la fois, comme pour les captures.
     func showCompletionToast(for item: ActionItem) {
         presentToast(Toast(
-            message: "Terminé · \(item.title)",
+            message: "Terminé",
             captureID: item.captureID ?? item.id,
             itemIDs: [item.id],
             action: .completion,
@@ -564,7 +715,7 @@ final class AppStore {
         let index = data.items.firstIndex(where: { $0.id == item.id })
         deleteItem(item)
         presentToast(Toast(
-            message: "Supprimé · \(item.title)",
+            message: "Supprimé",
             captureID: item.captureID ?? item.id,
             itemIDs: [item.id],
             action: .deletion,
@@ -601,7 +752,7 @@ final class AppStore {
         updated.date = tomorrow
         updateItem(updated)
         presentToast(Toast(
-            message: "Reporté à demain · \(item.title)",
+            message: "Reporté à demain",
             captureID: item.captureID ?? item.id,
             itemIDs: [item.id],
             action: .postpone,
@@ -628,39 +779,19 @@ final class AppStore {
     /// généré par le modèle était verbeux et parfois contradictoire.)
     var brief: String {
         let today = todayItems
-        let upcoming = upcomingItems
-        var sentences: [String] = []
-
-        if today.isEmpty {
-            sentences.append("Rien de prévu aujourd'hui.")
-        } else if today.count == 1, let first = today.first {
-            sentences.append("Aujourd'hui : \(first.title.lowercasedFirst).")
-        } else {
-            let high = today.filter { $0.priority == .high }
-            if let first = high.first ?? today.first {
-                sentences.append("\(today.count) choses aujourd'hui, d'abord \(first.title.lowercasedFirst).")
-            }
+        if today.count == 1, let first = today.first {
+            return "Aujourd'hui : \(first.title.lowercasedFirst)."
         }
-
-        if let next = upcoming.first, let date = next.date {
-            if next.hasTime {
-                let time = date.formatted(date: .omitted, time: .shortened)
-                sentences.append("Prochaine échéance : \(next.title.lowercasedFirst), \(AIService.longDay(date)) à \(time).")
-            } else {
-                sentences.append("Prochaine échéance : \(next.title.lowercasedFirst), \(AIService.longDay(date)).")
-            }
+        if today.count > 1 {
+            let first = today.first { $0.priority == .high } ?? today[0]
+            return "\(today.count) choses aujourd'hui, d'abord \(first.title.lowercasedFirst)."
         }
-        // v8 : pas de phrase « Déchargez… » ici — l'état vide la
-        // porte déjà, le brief ne duplique plus l'écran.
-
-        let drafts = draftsAndNotes.filter { $0.kind == .draft }
-        if drafts.count == 1 {
-            sentences.append("Un brouillon vous attend dans l'Archive.")
-        } else if drafts.count > 1 {
-            sentences.append("\(drafts.count) brouillons vous attendent dans l'Archive.")
+        if let next = upcomingItems.first, let date = next.date {
+            let time = next.hasTime
+                ? " à \(date.formatted(date: .omitted, time: .shortened))" : ""
+            return "Prochaine échéance : \(next.title.lowercasedFirst), \(AIService.longDay(date))\(time)."
         }
-
-        return sentences.joined(separator: " ")
+        return ""
     }
 
     // MARK: - Notifications locales
@@ -761,6 +892,9 @@ final class AppStore {
                 lines.append(line)
                 if !item.detail.isEmpty {
                     lines.append("  \(item.detail)")
+                }
+                for entry in item.checklist {
+                    lines.append("  - [\(entry.isDone ? "x" : " ")] \(entry.title)")
                 }
             }
             lines.append("")

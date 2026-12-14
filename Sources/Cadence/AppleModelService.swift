@@ -169,20 +169,22 @@ enum AppleModelService {
         AIService.systemRules + "\n" + AIService.systemExamples
     }
 
-    /// Schéma dynamique minimal (v11) : quatre champs, descriptions
-    /// courtes. La priorité a disparu (le modèle n'a pas à la
-    /// deviner, le validateur la restaure depuis le texte) ; le
-    /// détail reste pour les brouillons, notes et listes de courses.
-    /// Mêmes clés courtes que la grammaire du moteur local : le
-    /// parseur et les garde-fous sont partagés.
+    /// Schéma dynamique minimal (v11, passage source en v23) :
+    /// descriptions courtes. La priorité a disparu (le modèle
+    /// n'a pas à la deviner, le validateur la restaure depuis
+    /// le texte) ; le détail reste pour les messages, notes et
+    /// listes de courses ; `s` est le passage exact copié du
+    /// texte, revérifié par le validateur. Mêmes clés courtes
+    /// que la grammaire du moteur local : le parseur et les
+    /// garde-fous sont partagés.
     private static func makeSchema() throws -> GenerationSchema {
         let item = DynamicGenerationSchema(
             name: "Carte",
             properties: [
                 .init(
                     name: "k",
-                    description: "t action, e rendez-vous, b brouillon, n note",
-                    schema: DynamicGenerationSchema(name: "TypeCarte", anyOf: ["t", "e", "b", "n"])
+                    description: "t tâche, e événement, n note, i idée, l liste",
+                    schema: DynamicGenerationSchema(name: "TypeCarte", anyOf: ["t", "e", "n", "i", "l"])
                 ),
                 .init(
                     name: "t",
@@ -191,7 +193,7 @@ enum AppleModelService {
                 ),
                 .init(
                     name: "d",
-                    description: "Message, résumé ou liste ; sinon vide",
+                    description: "Contenu fidèle ; pour une liste, un élément par ligne ; sinon vide",
                     schema: DynamicGenerationSchema(type: String.self)
                 ),
                 .init(
@@ -199,6 +201,11 @@ enum AppleModelService {
                     description: "Date ISO copiée de la table Dates",
                     schema: DynamicGenerationSchema(type: String.self),
                     isOptional: true
+                ),
+                .init(
+                    name: "s",
+                    description: "Passage exact copié mot pour mot du Texte, le plus court qui justifie la carte",
+                    schema: DynamicGenerationSchema(type: String.self)
                 ),
             ]
         )
@@ -231,12 +238,14 @@ enum AppleModelService {
 
     /// Extraction via le modèle Apple. Le prompt utilisateur est
     /// exactement au format des exemples : table « Dates » résolue
-    /// par le code, puis « Texte ». Aucun timeout interne :
-    /// l'échéance dure vit chez l'appelant (Deadline.run), qui
-    /// n'attend jamais une génération figée.
+    /// par le code, notes existantes bornées (v23, mise à jour
+    /// plutôt que doublon), puis « Texte ». Aucun timeout
+    /// interne : l'échéance dure vit chez l'appelant
+    /// (Deadline.run), qui n'attend jamais une génération figée.
     static func extract(
         text: String,
         dateTable: String,
+        existingContext: String = "Notes existantes : aucune",
         captureID: UUID,
         status: ItemStatus
     ) async -> Result {
@@ -250,6 +259,7 @@ enum AppleModelService {
         }
         let prompt = """
         Dates : \(dateTable)
+        \(existingContext)
         Texte : « \(text) »
         """
         do {
@@ -261,7 +271,8 @@ enum AppleModelService {
                 includeSchemaInPrompt: false,
                 options: GenerationOptions(
                     temperature: 0,
-                    maximumResponseTokens: 448
+                    // Passage source par carte compris (v23).
+                    maximumResponseTokens: 640
                 )
             )
             let items = AIService.parseExtraction(

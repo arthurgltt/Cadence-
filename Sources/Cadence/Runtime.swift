@@ -20,7 +20,7 @@ final class CadenceRuntime {
     /// est montée, y compris au lancement à froid.
     enum Destination: Equatable, Sendable {
         case today
-        case archive
+        case library
         /// Capture, éventuellement dans un mode précis
         /// (boutons Écrire/Dicter/Photo du widget, v20).
         case capture(CaptureMode?)

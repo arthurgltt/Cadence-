@@ -6,7 +6,7 @@ import UIKit
 
 /// Dictée locale française, v18 — un seul chemin, le plus fiable.
 ///
-/// Retour de test encore en v17 : « l'option de dictée fait
+/// l'utilisateur signale encore en v17 : « l'option de dictée fait
 /// toujours crasher l'application », malgré la réécriture v15.
 /// Le chemin SpeechTranscriber (analyseur, convertisseur,
 /// pack de langue téléchargé) est donc RETIRÉ entièrement :

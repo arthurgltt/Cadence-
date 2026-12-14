@@ -22,6 +22,11 @@ enum LocalParser {
         /// true seulement si un horaire explicite figure dans le fragment.
         var hasTime: Bool
         var priority: Priority
+        /// Fragment d'origine (v23), tel qu'écrit dans la
+        /// capture quand il est identifiable : passage source
+        /// des cartes provisoires et déterministes. Toujours
+        /// revérifié contre le texte complet avant stockage.
+        var sourceExcerpt: String = ""
     }
 
     static func clauses(from text: String, now: Date = Date()) -> [Clause] {
@@ -92,11 +97,12 @@ enum LocalParser {
                     result.append(Clause(
                         text: trimmed,
                         title: FragmentCleaner.label(left),
-                        kind: .task,
+                        kind: .list,
                         detail: FragmentCleaner.label(colon.right),
                         date: detected?.date,
                         hasTime: detected?.hasTime ?? false,
-                        priority: detectPriority(left)
+                        priority: detectPriority(left),
+                        sourceExcerpt: trimmed
                     ))
                     shoppingList = (result.count - 1, true)
                     if let detected {
@@ -163,7 +169,7 @@ enum LocalParser {
                                    "envoyer", "faire", "réviser", "reviser",
                                    "préparer", "preparer", "rendre", "payer",
                                    "écrire", "ecrire", "aller", "voir", "prendre"]
-                if kind == .task, isBare, !actionVerbs.contains(firstWord),
+                if kind == .task || kind == .list, isBare, !actionVerbs.contains(firstWord),
                    list.colon || partitive {
                     let items = split?.subjects
                         ?? [FragmentCleaner.label(content)]
@@ -177,6 +183,9 @@ enum LocalParser {
                         }
                     }
                     result[list.index].text += ", " + content
+                    if !result[list.index].sourceExcerpt.isEmpty {
+                        result[list.index].sourceExcerpt += ", " + content
+                    }
                     if let ownDate {
                         result[list.index].date = ownDate.date
                         result[list.index].hasTime = ownDate.hasTime
@@ -204,7 +213,8 @@ enum LocalParser {
                         kind: kind,
                         date: effectiveDate?.date,
                         hasTime: effectiveDate?.hasTime ?? false,
-                        priority: priority
+                        priority: priority,
+                        sourceExcerpt: trimmed
                     ))
                 }
                 continue
@@ -231,18 +241,53 @@ enum LocalParser {
                     content, governing: governing
                 )
             }
+            // « acheter du lait » ouvre une liste Courses dont
+            // le premier article est le lait ; les articles
+            // partitifs suivants la rejoignent (ci-dessous).
+            var finalTitle = title
+            var finalKind = kind
+            var finalDetail = ""
+            let loweredContent = content.lowercased()
+            if loweredContent.hasPrefix("acheter ") {
+                finalKind = .list
+                finalTitle = "Courses"
+                finalDetail = FragmentCleaner.label(
+                    String(content.dropFirst("acheter ".count))
+                )
+            }
             result.append(Clause(
                 text: content,
-                title: title,
-                kind: kind,
+                title: finalTitle,
+                kind: finalKind,
+                detail: finalDetail,
                 date: effectiveDate?.date,
                 hasTime: effectiveDate?.hasTime ?? false,
-                priority: priority
+                priority: priority,
+                sourceExcerpt: trimmed
             ))
             // « acheter du lait, du pain et des œufs demain » : les
             // articles partitifs qui suivent continuent cette carte.
             if content.lowercased().hasPrefix("acheter ") {
                 shoppingList = (result.count - 1, false)
+            }
+        }
+        // Date en queue de liste à virgules (capture v25) :
+        // « Évaluation d'histoire, d'anglais et d'allemand pour
+        // jeudi » — le premier sujet, sans date propre, hérite
+        // de celle du sujet suivant sous le même nom gouvernant.
+        // Sans cela il atterrissait sans date dans Notes.
+        if result.count > 1 {
+            for index in result.indices.dropLast().reversed()
+            where result[index].date == nil {
+                let head = result[index].title
+                    .split(separator: " ").first.map(String.init) ?? ""
+                let next = result[index + 1]
+                let nextHead = next.title
+                    .split(separator: " ").first.map(String.init) ?? ""
+                if !head.isEmpty, head == nextHead, let date = next.date {
+                    result[index].date = date
+                    result[index].hasTime = next.hasTime
+                }
             }
         }
         // Fragment de contexte en tête (« devoirs en fin de semaine, SI pour
@@ -286,12 +331,16 @@ enum LocalParser {
                     ? cleanTitle(clause.text, kind: clause.kind)
                     : clause.title,
                 detail: clause.detail,
-                date: clause.kind == .draft ? nil : clause.date,
+                date: clause.date,
                 hasTime: clause.hasTime,
                 priority: clause.priority,
                 status: .accepted,
                 captureID: captureID,
-                isProvisional: true
+                isProvisional: true,
+                sourceExcerpt: SourceExcerpt.resolve(
+                    candidates: [clause.sourceExcerpt, clause.text],
+                    in: text
+                )
             )
         }
         if items.isEmpty {
@@ -302,7 +351,10 @@ enum LocalParser {
                 detail: text.trimmingCharacters(in: .whitespacesAndNewlines),
                 status: .accepted,
                 captureID: captureID,
-                isProvisional: true
+                isProvisional: true,
+                sourceExcerpt: SourceExcerpt.resolve(
+                    candidate: text, in: text
+                )
             )]
         }
         return items
@@ -491,19 +543,35 @@ enum LocalParser {
 
     static func detectKind(_ clause: String) -> ItemKind {
         let text = clause.lowercased()
-        let draftMarkers = ["répondre à", "repondre a", "écrire à", "ecrire a",
-                            "dire à", "dire a", "envoyer un message", "envoyer un mail",
-                            "envoyer un e-mail", "répondre que", "confirmer à"]
-        if draftMarkers.contains(where: text.contains) { return .draft }
+        let ideaMarkers = ["idée :", "idée:", "idee :", "et si on", "et si je", "si on ", "si je ",
+                           "pourquoi pas", "imaginer ", "concept :",
+                           "idée de", "idee de"]
+        if ideaMarkers.contains(where: text.contains) { return .idea }
 
-        let noteMarkers = ["noter que", "retenir que", "à retenir", "a retenir", "note :"]
+        let listMarkers = ["liste de", "liste des", "liste :", "à acheter",
+                           "a acheter", "faire les courses", "des courses"]
+        if listMarkers.contains(where: text.contains) { return .list }
+
+        let noteMarkers = ["noter que", "retenir que", "à retenir", "a retenir",
+                           "note :", "pour info", "le code ", "l'adresse",
+                           "adresse :", "numéro de", "numero de"]
         if noteMarkers.contains(where: text.contains) { return .note }
 
         let eventMarkers = ["réunion", "reunion", "rendez-vous", "rendez vous", "rdv",
                             "déjeuner avec", "dejeuner avec", "dîner avec", "diner avec",
-                            "appel avec", "visio", "entretien", "déjeuner", "dîner"]
+                            "appel avec", "visio", "entretien", "déjeuner", "dîner",
+                            "anniversaire", "concert", "spectacle"]
         if eventMarkers.contains(where: text.contains) { return .event }
 
+        // Énoncé sans action (« le portail est au fond ») : une
+        // note, pas une tâche. Un sujet nu daté (« maths jeudi »)
+        // reste une tâche : l'action y est implicite.
+        if (text.contains(" est ") || text.contains(" sont "))
+            && detectDate(clause, now: Date()) == nil {
+            return .note
+        }
+
+        // Message à envoyer : une action, le texte prêt en détail.
         return .task
     }
 
@@ -1142,6 +1210,15 @@ enum FragmentCleaner {
         segments = segments
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
+        // Liste à virgules (capture v25) : « Évaluation
+        // d'histoire, d'anglais et d'allemand » — chaque sujet
+        // séparé par une virgule est un sujet coordonné, sinon
+        // le premier avale le deuxième et l'histoire disparaît.
+        segments = segments.flatMap { segment in
+            segment.split(separator: ",").map {
+                $0.trimmingCharacters(in: .whitespaces)
+            }.filter { !$0.isEmpty }
+        }
         guard segments.count >= 2 else { return nil }
 
         // « déjeuner avec Paul et Marie » : une seule action, des invités.
@@ -1290,7 +1367,17 @@ enum FragmentCleaner {
             return "\(prefix) \(article(for: cleaned))\(loweredFirst(cleaned))"
         }
         // Nom gouvernant : élision devant voyelle ou h muet.
-        let subjectLowered = loweredFirst(cleaned)
+        // Sujet déjà élidé (« d'anglais » venu de « Évaluation
+        // d'histoire, d'anglais… », capture v25) : on retire la
+        // préposition héritée, jamais « Évaluation de d'anglais ».
+        var subject = cleaned
+        for prefix in ["d'", "d’", "de ", "des ", "du ", "l'", "l’"] {
+            if subject.lowercased().hasPrefix(prefix) {
+                subject = String(subject.dropFirst(prefix.count))
+                break
+            }
+        }
+        let subjectLowered = loweredFirst(subject)
         if let first = subjectLowered.first,
            "aeiouyàâäéèêëîïôöùûüÿh".contains(first) {
             return "\(prefix) d'\(subjectLowered)"
@@ -1355,6 +1442,21 @@ enum FragmentCleaner {
             if lowered == "des \(noun) à faire" || lowered == "les \(noun) à faire"
                 || lowered == "\(noun) à faire" {
                 cleaned = "Faire les \(noun)"
+                break
+            }
+        }
+        // Titre modèle déjà fautif : « Évaluation de d'anglais »
+        // → « Évaluation d'anglais », « de l'histoire » →
+        // « d'histoire » après un nom gouvernant.
+        for faulty in [" de d'", " de d’", " de l'", " de l’"] {
+            if let range = cleaned.range(of: faulty) {
+                // Seulement juste après le nom gouvernant (un seul
+                // mot avant) : « sciences de l'ingénieur » et
+                // « science de l'ingénieur » restent intacts.
+                let before = cleaned[..<range.lowerBound]
+                if before.split(separator: " ").count == 1 {
+                    cleaned.replaceSubrange(range, with: " d'")
+                }
                 break
             }
         }

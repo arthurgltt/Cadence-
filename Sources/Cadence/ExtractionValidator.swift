@@ -18,6 +18,10 @@ import Foundation
 ///    depuis l'analyse locale — rien de ce que l'utilisateur a écrit ne
 ///    disparaît.
 /// 5. **Déduplication** des cartes quasi identiques.
+/// 6. **Passage source exact** (v23) : le fragment proposé par
+///    le modèle n'est stocké que retrouvé mot pour mot dans la
+///    capture (voir `SourceExcerpt`) ; sinon, fragment
+///    déterministe de la clause correspondante, ou vide.
 enum ExtractionValidator {
 
     static func validate(
@@ -129,6 +133,32 @@ enum ExtractionValidator {
                 }
             }
 
+            // 6. Passage source exact : proposition du modèle
+            // vérifiée contre le texte, sinon fragment de la
+            // clause la plus proche, sinon vide. Un passage exact
+            // mais sans rapport avec la carte (fragment d'un
+            // autre sujet recopié) est écarté au profit de la
+            // clause : exact ne suffit pas, il doit justifier
+            // cette carte-ci.
+            let modelExcerpt = SourceExcerpt.resolve(
+                candidate: item.sourceExcerpt, in: captureText
+            )
+            let itemTokens = contentTokens(
+                item.title + " " + item.detail + " "
+                    + item.checklist.map(\.title).joined(separator: " ")
+            )
+            let excerptIsRelevant = !modelExcerpt.isEmpty
+                && !contentTokens(modelExcerpt)
+                    .intersection(itemTokens).isEmpty
+            item.sourceExcerpt = SourceExcerpt.resolve(
+                candidates: [
+                    excerptIsRelevant ? modelExcerpt : "",
+                    match?.clause.sourceExcerpt ?? "",
+                    match?.clause.text ?? "",
+                ],
+                in: captureText
+            )
+
             item.captureID = captureID
             item.status = status
             item.isProvisional = false
@@ -147,12 +177,16 @@ enum ExtractionValidator {
                     ? LocalParser.cleanTitle(clause.text, kind: clause.kind)
                     : clause.title,
                 detail: clause.detail,
-                date: clause.kind == .draft ? nil : clause.date,
+                date: clause.date,
                 hasTime: clause.hasTime,
                 priority: clause.priority,
                 status: status,
                 captureID: captureID,
-                isProvisional: false
+                isProvisional: false,
+                sourceExcerpt: SourceExcerpt.resolve(
+                    candidates: [clause.sourceExcerpt, clause.text],
+                    in: captureText
+                )
             )
             // Jamais de réinjection parasite (v8).
             guard !FragmentCleaner.isParasiteTitle(provisional.title) else { continue }
@@ -168,6 +202,17 @@ enum ExtractionValidator {
                 clause.text + " " + clause.detail
             )
             let alreadyCovered = accepted.contains { acceptedItem in
+                // Même titre à une autre date (« évaluation
+                // d'histoire jeudi » et « …vendredi », v23) : ce
+                // sont deux éléments voulus, l'un ne couvre pas
+                // l'autre.
+                if let acceptedDate = acceptedItem.date,
+                   let clauseDate = clause.date,
+                   !Calendar.current.isDate(
+                       acceptedDate, inSameDayAs: clauseDate
+                   ) {
+                    return false
+                }
                 // Titre ou détail : une carte courses dont le détail
                 // liste les articles couvre le fragment liste (v11),
                 // on ne réinjecte pas « pain » et « œufs » en cartes.
@@ -221,12 +266,16 @@ enum ExtractionValidator {
                 kind: clause.kind,
                 title: title,
                 detail: clause.detail,
-                date: clause.kind == .draft ? nil : clause.date,
+                date: clause.date,
                 hasTime: clause.hasTime,
                 priority: clause.priority,
                 status: status,
                 captureID: captureID,
-                isProvisional: false
+                isProvisional: false,
+                sourceExcerpt: SourceExcerpt.resolve(
+                    candidates: [clause.sourceExcerpt, clause.text],
+                    in: captureText
+                )
             )
         }
         if !items.isEmpty { return items }
@@ -242,7 +291,10 @@ enum ExtractionValidator {
             priority: .normal,
             status: status,
             captureID: captureID,
-            isProvisional: false
+            isProvisional: false,
+            sourceExcerpt: SourceExcerpt.resolve(
+                candidate: captureText, in: captureText
+            )
         )]
     }
 
@@ -254,8 +306,8 @@ enum ExtractionValidator {
         captureText: String,
         now: Date
     ) {
-        if item.kind == .draft {
-            // Un brouillon n'a d'échéance que si le fragment en donne une.
+        if item.kind == .note || item.kind == .idea {
+            // Note et idée n'ont d'échéance que si le fragment en donne une.
             if let clause, let date = clause.date {
                 item.date = date
                 item.hasTime = clause.hasTime
@@ -338,7 +390,7 @@ enum ExtractionValidator {
         // un mot fort partagé suffit si le titre est court.
         if shared.isEmpty { return false }
         let ratio = Double(shared.count) / Double(titleTokens.count)
-        if item.kind == .note { return ratio >= 0.25 }
+        if item.kind == .note || item.kind == .idea || item.kind == .list { return ratio >= 0.25 }
         if titleTokens.count <= 3 { return ratio >= 0.34 }
         return ratio >= 0.5
     }
@@ -368,13 +420,28 @@ enum ExtractionValidator {
         return (best.index, best.clause)
     }
 
+    /// Doublons **dans la même capture** : titres quasi
+    /// identiques, même type et même jour (ou tous deux sans
+    /// date). Même titre à deux dates différentes dans la même
+    /// capture = deux éléments voulus, jamais fusionnés (v23).
     private static func deduplicated(_ items: [ActionItem]) -> [ActionItem] {
         var result: [ActionItem] = []
         for item in items {
             let tokens = contentTokens(item.title)
-            let isDuplicate = result.contains {
-                overlap(tokens, contentTokens($0.title)) >= 0.8
-                    && $0.kind == item.kind
+            let isDuplicate = result.contains { existing in
+                guard overlap(tokens, contentTokens(existing.title)) >= 0.8,
+                      existing.kind == item.kind
+                else { return false }
+                switch (existing.date, item.date) {
+                case (nil, nil):
+                    return true
+                case let (existingDate?, itemDate?):
+                    return Calendar.current.isDate(
+                        existingDate, inSameDayAs: itemDate
+                    )
+                default:
+                    return false
+                }
             }
             if !isDuplicate { result.append(item) }
         }
@@ -421,5 +488,323 @@ enum ExtractionValidator {
         let intersection = a.intersection(b).count
         let union = a.union(b).count
         return union == 0 ? 0 : Double(intersection) / Double(union)
+    }
+}
+
+// MARK: - Dépôt final : mise à jour plutôt que doublon (v23)
+
+/// Dépôt des cartes d'une capture dans les notes existantes,
+/// en logique pure (testée par le banc, utilisée par
+/// `AppStore.replaceProvisional` / `finalizeProvisional`).
+///
+/// **Règle de déduplication, prudente et exacte.** Une carte
+/// entrante met à jour une note existante au lieu d'en créer
+/// une nouvelle si, et seulement si :
+/// - le titre normalisé est identique (casse, accents,
+///   ponctuation et espaces ignorés) et non générique
+///   (« Courses », « Note »… ne fusionnent jamais) ;
+/// - la famille de type est la même : tâche et événement
+///   forment une famille (une « Évaluation d'histoire » peut
+///   passer de l'un à l'autre), note, idée et liste sont
+///   chacune leur propre famille ;
+/// - la note existante est active (rangée ou à valider) et
+///   dans le même statut que la carte entrante : une note
+///   terminée ou écartée n'est jamais ressuscitée, et le
+///   mode validation ne modifie jamais en silence une note
+///   déjà rangée — la nouvelle occurrence est créée ;
+/// - elle n'a pas déjà été mise à jour par cette même
+///   capture : deux fois le même titre daté différemment
+///   dans la **même** capture donne deux éléments (le
+///   premier met à jour l'existant s'il y en a un, le second
+///   est créé), jamais une fusion silencieuse.
+///
+/// Mise à jour : identité, titre, statut et date de création
+/// de l'existant sont conservés ; date et horaire sont
+/// remplacés seulement si la capture en donne une (une
+/// mention sans date n'efface pas une échéance) ; détail,
+/// checklist et passage source seulement s'ils sont non
+/// vides (les entrées cochées de la checklist survivent à
+/// titre égal) ; `captureID` pointe sur la nouvelle capture.
+/// L'instantané antérieur est rendu pour l'annulation :
+/// `undo` restaure l'existant à l'identique et retire les
+/// créations, sans toucher au reste.
+enum CaptureDeposit {
+
+    struct Result: Sendable {
+        /// Toutes les notes après dépôt, ordre préservé
+        /// (mises à jour à leur place, créations à la fin).
+        var items: [ActionItem]
+        var createdIDs: [UUID]
+        var updatedIDs: [UUID]
+        /// Instantanés d'avant mise à jour, pour l'annulation.
+        var previousSnapshots: [ActionItem]
+        /// Cartes déposées, dans l'ordre de la capture.
+        var finalIDs: [UUID]
+    }
+
+    static func deposit(
+        existing: [ActionItem],
+        incoming: [ActionItem],
+        captureID: UUID
+    ) -> Result {
+        var items = existing
+        var createdIDs: [UUID] = []
+        var updatedIDs: [UUID] = []
+        var previousSnapshots: [ActionItem] = []
+        var finalIDs: [UUID] = []
+        // Seules les notes d'avant la capture sont des cibles,
+        // chacune au plus une fois : ce qui vient d'être créé
+        // par cette capture ne fusionne jamais avec la suite
+        // de la même capture.
+        var matchedIDs: Set<UUID> = []
+        let incomingIDs = Set(incoming.map(\.id))
+
+        for card in incoming {
+            let targetIndex = items.firstIndex { candidate in
+                !matchedIDs.contains(candidate.id)
+                    && !incomingIDs.contains(candidate.id)
+                    && candidate.captureID != captureID
+                    && isUpdateTarget(candidate, for: card)
+            }
+            if let targetIndex {
+                let previous = items[targetIndex]
+                matchedIDs.insert(previous.id)
+                previousSnapshots.append(previous)
+                items[targetIndex] = updated(previous, with: card, captureID: captureID)
+                updatedIDs.append(previous.id)
+                finalIDs.append(previous.id)
+            } else {
+                items.append(card)
+                createdIDs.append(card.id)
+                finalIDs.append(card.id)
+            }
+        }
+        return Result(
+            items: items,
+            createdIDs: createdIDs,
+            updatedIDs: updatedIDs,
+            previousSnapshots: previousSnapshots,
+            finalIDs: finalIDs
+        )
+    }
+
+    /// Annulation d'un dépôt : créations retirées, notes mises
+    /// à jour restaurées à l'identique (date antérieure
+    /// comprise), à leur place. Si une note mise à jour a été
+    /// supprimée entre-temps, son instantané est réinséré :
+    /// annuler la capture ne doit rien perdre.
+    static func undo(
+        items: [ActionItem],
+        createdIDs: [UUID],
+        previousSnapshots: [ActionItem]
+    ) -> [ActionItem] {
+        var result = items.filter { !createdIDs.contains($0.id) }
+        for snapshot in previousSnapshots {
+            if let index = result.firstIndex(where: { $0.id == snapshot.id }) {
+                result[index] = snapshot
+            } else {
+                result.append(snapshot)
+            }
+        }
+        return result
+    }
+
+    /// Message du toast de capture (v23), sobre : le bouton
+    /// « Annuler » de l'île dit déjà l'action, le message dit
+    /// seulement ce qui s'est passé. Durée : 5 s (CaptureEngine).
+    static func toastMessage(
+        createdCount: Int, updatedCount: Int, pending: Bool
+    ) -> String {
+        if pending { return "À valider dans Notes" }
+        switch (createdCount, updatedCount) {
+        case (0, 0):
+            return "Rangé"
+        case (1, 0):
+            return "1 note"
+        case (_, 0):
+            return "\(createdCount) notes"
+        case (0, 1):
+            return "1 note mise à jour"
+        case (0, _):
+            return "\(updatedCount) notes mises à jour"
+        default:
+            let total = createdCount + updatedCount
+            return updatedCount == 1
+                ? "\(total) notes · 1 mise à jour"
+                : "\(total) notes · \(updatedCount) mises à jour"
+        }
+    }
+
+    // MARK: Règle de correspondance
+
+    /// Titres trop génériques pour identifier une note :
+    /// deux listes « Courses » successives sont deux listes.
+    private static let genericTitles: Set<String> = [
+        "courses", "note", "notes", "idee", "idees", "tache",
+        "taches", "evenement", "liste", "rappel", "divers",
+        "a faire", "faire les courses",
+    ]
+
+    static func isUpdateTarget(_ existing: ActionItem, for card: ActionItem) -> Bool {
+        guard existing.status == card.status,
+              existing.status == .accepted || existing.status == .pending,
+              !existing.isProvisional,
+              kindFamily(existing.kind) == kindFamily(card.kind)
+        else { return false }
+        let title = normalizedTitle(card.title)
+        guard title.count >= 2, !genericTitles.contains(title) else { return false }
+        return normalizedTitle(existing.title) == title
+    }
+
+    /// Famille de type : tâche/événement ensemble, le reste seul.
+    static func kindFamily(_ kind: ItemKind) -> String {
+        switch kind {
+        case .task, .event: "action"
+        case .note: "note"
+        case .idea: "idea"
+        case .list: "list"
+        }
+    }
+
+    /// Titre comparable : minuscules, sans accents, ponctuation
+    /// et espaces réduits à une espace. « Évaluation
+    /// d'Histoire ! » et « evaluation d’histoire » coïncident.
+    static func normalizedTitle(_ title: String) -> String {
+        let folded = title
+            .lowercased()
+            .folding(
+                options: .diacriticInsensitive,
+                locale: Locale(identifier: "fr_FR")
+            )
+            .replacingOccurrences(of: "œ", with: "oe")
+            .replacingOccurrences(of: "æ", with: "ae")
+        var result = ""
+        for character in folded {
+            if character.isLetter || character.isNumber {
+                result.append(character)
+            } else if !result.isEmpty, !result.hasSuffix(" ") {
+                result.append(" ")
+            }
+        }
+        return result.trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func updated(
+        _ existing: ActionItem, with card: ActionItem, captureID: UUID
+    ) -> ActionItem {
+        var result = existing
+        result.kind = card.kind
+        if let date = card.date {
+            result.date = date
+            result.hasTime = card.hasTime
+        }
+        if !card.detail.isEmpty {
+            result.detail = card.detail
+        }
+        if !card.checklist.isEmpty {
+            // Les entrées déjà cochées le restent à titre égal.
+            let doneTitles = Set(
+                existing.checklist.filter(\.isDone)
+                    .map { normalizedTitle($0.title) }
+            )
+            result.checklist = card.checklist.map { entry in
+                var entry = entry
+                if doneTitles.contains(normalizedTitle(entry.title)) {
+                    entry.isDone = true
+                }
+                return entry
+            }
+            result.detail = ""
+        }
+        if !card.sourceExcerpt.isEmpty {
+            result.sourceExcerpt = card.sourceExcerpt
+        }
+        if card.priority == .high {
+            result.priority = .high
+        }
+        result.captureID = captureID
+        result.isProvisional = false
+        return result
+    }
+}
+
+// MARK: - Notes existantes transmises au modèle (v23)
+
+extension ExtractionValidator {
+    /// Contexte borné des notes actives pour le prompt : titre,
+    /// type et échéance, pour que le modèle reprenne le titre
+    /// exact d'une note concernée (mise à jour) au lieu d'en
+    /// créer une deuxième. Au plus 40 notes et ~3 200
+    /// caractères, les plus pertinentes pour cette capture
+    /// d'abord (vocabulaire commun), puis les échéances à
+    /// venir, les sans-date récentes, le passé récent.
+    /// « aucune » si rien d'actif. Le modèle propose, le dépôt
+    /// déterministe (`CaptureDeposit`) tranche de toute façon.
+    static func existingNotesContext(
+        _ items: [ActionItem],
+        captureText: String = "",
+        now: Date = Date(),
+        limit: Int = 40
+    ) -> String {
+        let captureTokens = contentTokens(captureText)
+        let candidates = items.filter {
+            ($0.status == .accepted || $0.status == .pending)
+                && !$0.isProvisional
+        }
+        guard !candidates.isEmpty else { return "aucune" }
+
+        let relevanceByID = Dictionary(
+            uniqueKeysWithValues: candidates.map {
+                ($0.id, contentTokens($0.title)
+                    .intersection(captureTokens).count)
+            }
+        )
+        func relevance(_ item: ActionItem) -> Int {
+            relevanceByID[item.id] ?? 0
+        }
+        func rank(_ item: ActionItem) -> Int {
+            guard let date = item.date else { return 1 }
+            return date >= Calendar.current.startOfDay(for: now) ? 0 : 2
+        }
+        let sorted = candidates.sorted { lhs, rhs in
+            if relevance(lhs) != relevance(rhs) {
+                return relevance(lhs) > relevance(rhs)
+            }
+            if rank(lhs) != rank(rhs) { return rank(lhs) < rank(rhs) }
+            switch (lhs.date, rhs.date) {
+            case let (left?, right?):
+                return rank(lhs) == 0 ? left < right : left > right
+            default:
+                return lhs.createdAt > rhs.createdAt
+            }
+        }
+
+        let dayFormatter = DateFormatter()
+        dayFormatter.locale = Locale(identifier: "en_US_POSIX")
+        dayFormatter.dateFormat = "yyyy-MM-dd"
+        let timeFormatter = DateFormatter()
+        timeFormatter.locale = Locale(identifier: "en_US_POSIX")
+        timeFormatter.dateFormat = "yyyy-MM-dd'T'HH:mm"
+        let kindCode: [ItemKind: String] = [
+            .task: "t", .event: "e", .note: "n", .idea: "i", .list: "l",
+        ]
+
+        var lines: [String] = []
+        var totalLength = 0
+        for item in sorted.prefix(max(0, limit)) {
+            let title = item.title.count > 90
+                ? String(item.title.prefix(90)) + "…"
+                : item.title
+            let when = item.date.map {
+                item.hasTime
+                    ? timeFormatter.string(from: $0)
+                    : dayFormatter.string(from: $0)
+            } ?? "sans date"
+            let line = "- [\(kindCode[item.kind] ?? "t")] \(title) — \(when)"
+            if totalLength + line.count > 3200, !lines.isEmpty { break }
+            lines.append(line)
+            totalLength += line.count + 1
+        }
+        return lines.isEmpty ? "aucune" : lines.joined(separator: "\n")
     }
 }

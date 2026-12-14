@@ -1,4 +1,4 @@
-# Historique interne condensé — de la v1 de prototype à la V1 publique
+# Historique interne condensé — de la v1 de prototype à la v31
 
 Cadence a été prototypée en vingt itérations rapides, chacune testée sur iPhone réel et corrigée à partir de captures, de vidéos et de retours d'usage. La **V1 publique (1.0.0)** correspond à l'itération interne **v20**, rebasée proprement. Les commentaires `v2`…`v20` dans le code renvoient à cette histoire : ils marquent les endroits où une régression a déjà eu lieu.
 
@@ -40,6 +40,24 @@ Le concept validé dès le départ : un « chef de cabinet 100 % local » pour p
 - Retour v19 : Siri ne trouve aucune action, Raccourcis est vide, le widget n'a pas de liste et reste sur son message d'accueil.
 - **v20** : causes identifiées et corrigées. Métadonnées App Intents générées à la main et injectées dans l'app et l'extension ; App Group résolu dynamiquement après réécriture SideStore ; widget grand/moyen en vraie liste interactive avec boutons Écrire/Dicter/Photo ; état de partage mesuré dans les Réglages.
 - **V1 publique** : la v20 rebasée en 1.0.0 (build 1), code nettoyé de toute donnée personnelle, documentation complète pour reprise par d'autres développeurs et modèles IA.
+
+## v21 → v31 : refontes, monochrome, glyphes, baleine
+
+Après la V1 publique (v20 interne), onze itérations testées sur iPhone réel :
+
+- **v21 « le fil du jour »** : navigation Aujourd'hui / Le Fil / Archive, dock de verre, icônes animées. Critique externe : décisions avant décoration, redondances, Réglages « notes de dev ».
+- **v22** : barres colorées supprimées, types réels (note, idée, liste, tâche, événement), Bibliothèque, passage source visible, diagnostic derrière appui long.
+- **v23** : deux pages Écrire/Notes papier/vermillon, déduplication par mise à jour, passage source exact surligné. Rejetée : perte des particules et de la suppression consumée — gains gardés, direction abandonnée.
+- **v24** : orbe, dôme, étoiles, sons générés. Rejetée visuellement.
+- **v25** : minimalisme monochrome radical, blanc/gris/noir uniquement, SF, soustraction. Jugée trop basique, trop d'onglets.
+- **v26 (one shot)** : deux onglets Jour/Notes, Capturer bourgeonnant, ressources HIG / WithAnimation / SwiftPieces réimplémentées. Design validé.
+- **v27** : scène de glyphes ASCII, courant ondulant, recomposition à l'emplacement exact de la ligne.
+- **v28** : fond de caractères teintés, bulle de saisie flottante. Gros problèmes de stabilité : rectangle noir, spinner coincé, bulle mal ancrée.
+- **v29** : stabilité — navigation plein écran, fond statique dérivant, pull-to-refresh supprimé, bulle ancrée au clavier. Validée.
+- **v30** : un seul motif, un koï en caractères ; formation précalculée et gelée. Koï jugé moche et pas animé.
+- **v31 (version actuelle, 31.0.0 build 35)** : baleine ASCII animée adaptée d'ASCII Lab (MIT, © 2026 Aleksandr Sapozhkov), smooth poussé partout, formation des caractères aux positions CoreText réelles du titre.
+
+État actuel : design monochrome deux onglets validé sur appareil, fond baleine teinté (seul endroit coloré), bulle de saisie, extraction 173/173, build release zéro warning, IPA non signé pour SideStore. Widgets/Siri : métadonnées injectées, découverte sur appareil toujours à confirmer. Aucune licence de code Cadence incluse pour l'instant.
 
 ## Leçons durables
 

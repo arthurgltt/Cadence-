@@ -3,22 +3,20 @@ import CadenceShared
 import SwiftUI
 import WidgetKit
 
-// MARK: - Widgets Cadence (v20)
+// MARK: - Widgets Cadence v25 — monochrome
 //
-// Une vraie liste, pas un résumé : grand et moyen affichent
-// les tâches du jour et à venir avec leurs dates, cases
-// interactives pour terminer une tâche sans ouvrir l'app, et
-// la prise de notes en trois gestes — Écrire, Dicter, Photo —
-// qui ouvrent la capture directement dans le bon mode. Petit :
-// prochaine échéance + Capturer. Écran verrouillé : propre et
-// lisible. Aperçu galerie sur données d'exemple élégantes.
+// La même liste sobre que l'app : titre SF, échéance
+// à droite en gris, case interactive seulement pour une
+// tâche ou liste datée. En bas, Écrire en aplat d'encre, Dicter et
+// Photo en icônes — liens profonds cadence://write (et modes
+// dictée/photo). Toucher le widget ouvre les Notes
+// (cadence://notes). Petit : prochaine échéance + Écrire.
+// Verrouillé : propre, titre protégé quand l'appareil est verrouillé.
 //
-// Données : instantané App Group écrit par l'app, groupe résolu
-// après réécriture SideStore (voir CadenceShared). Terminer
-// depuis le widget dépose une action en attente dans le groupe
-// et retire la ligne tout de suite ; l'app applique et
-// republie la vérité à sa prochaine ouverture.
-// Identité noir/blanc/jaune, sombre et clair, Dynamic Type.
+// Données : instantané App Group écrit par l'app, relu et re-trié
+// à la date de chaque entrée de timeline. Terminer depuis le
+// widget dépose une action en attente dans le groupe et retire la
+// ligne tout de suite ; l'app applique et republie la vérité.
 
 /// Ancre de liaison : sans elle, le lieur élimine tout le
 /// code du widget (bibliothèque statique non référencée par
@@ -45,11 +43,11 @@ struct CadenceWidgetBundle: WidgetBundle {
 struct CadenceEntry: TimelineEntry {
     var date: Date
     var snapshot: WidgetSnapshot?
+    var relevance: TimelineEntryRelevance?
 }
 
 struct CadenceProvider: TimelineProvider {
     func placeholder(in context: Context) -> CadenceEntry {
-        // Galerie : la vraie liste, sur données d'exemple.
         CadenceEntry(date: Date(), snapshot: .sample)
     }
 
@@ -57,11 +55,13 @@ struct CadenceProvider: TimelineProvider {
         in context: Context,
         completion: @escaping (CadenceEntry) -> Void
     ) {
+        let now = Date()
         if context.isPreview {
-            completion(CadenceEntry(date: Date(), snapshot: .sample))
+            completion(CadenceEntry(date: now, snapshot: .sample))
         } else {
             completion(CadenceEntry(
-                date: Date(), snapshot: WidgetSnapshot.read()
+                date: now,
+                snapshot: WidgetSnapshot.read()?.normalized(for: now)
             ))
         }
     }
@@ -70,29 +70,64 @@ struct CadenceProvider: TimelineProvider {
         in context: Context,
         completion: @escaping (Timeline<CadenceEntry>) -> Void
     ) {
-        let snapshot = WidgetSnapshot.read()
         let now = Date()
-        // Rechargement à la prochaine échéance datée, à minuit
-        // (la liste change de jour), ou dans une heure au plus
-        // tard. L'app recharge aussi à chaque sauvegarde.
-        var refresh = now.addingTimeInterval(3600)
-        let nextDates = (snapshot?.todayItems ?? [])
-            + (snapshot?.upcomingItems ?? [])
-        if let nextDate = nextDates.compactMap(\.date)
-            .filter({ $0 > now }).min(), nextDate < refresh {
-            refresh = nextDate
+        let raw = WidgetSnapshot.read()
+        // Entrées aux heures qui comptent : maintenant, chaque
+        // échéance datée des prochaines 18 h, minuit.
+        var dates: [Date] = [now]
+        if let raw {
+            let horizon = now.addingTimeInterval(18 * 3600)
+            let itemDates = (raw.todayItems + raw.upcomingItems)
+                .compactMap(\.date)
+                .filter { $0 > now && $0 <= horizon }
+                .sorted()
+            dates += itemDates.prefix(5)
         }
         if let midnight = Calendar.current.nextDate(
             after: now,
             matching: DateComponents(hour: 0, minute: 0),
             matchingPolicy: .nextTime
-        ), midnight < refresh {
-            refresh = midnight
+        ) {
+            dates.append(midnight)
         }
+        dates = Array(Set(dates)).sorted()
+
+        let entries = dates.map { date in
+            CadenceEntry(
+                date: date,
+                snapshot: raw?.normalized(for: date),
+                relevance: relevance(of: raw, at: date)
+            )
+        }
+        let lastEntry = dates.last ?? now
+        let refresh = min(
+            lastEntry.addingTimeInterval(1800),
+            now.addingTimeInterval(12 * 3600)
+        )
         completion(Timeline(
-            entries: [CadenceEntry(date: now, snapshot: snapshot)],
-            policy: .after(refresh)
+            entries: entries,
+            policy: .after(max(refresh, now.addingTimeInterval(900)))
         ))
+    }
+
+    /// Smart Stack : le widget remonte quand une échéance approche.
+    private func relevance(
+        of snapshot: WidgetSnapshot?, at date: Date
+    ) -> TimelineEntryRelevance? {
+        guard let snapshot = snapshot?.normalized(for: date) else {
+            return TimelineEntryRelevance(score: 0.1)
+        }
+        if let next = snapshot.nextDeadline(at: date),
+           let nextDate = next.date, next.hasTime,
+           nextDate.timeIntervalSince(date) < 3600 {
+            return TimelineEntryRelevance(
+                score: 0.9,
+                duration: max(60, nextDate.timeIntervalSince(date))
+            )
+        }
+        return TimelineEntryRelevance(
+            score: snapshot.todayCount > 0 ? 0.5 : 0.2
+        )
     }
 }
 
@@ -108,37 +143,95 @@ struct CadenceHomeWidget: Widget {
         }
         .configurationDisplayName("Cadence")
         .description(
-            "Votre liste du jour et à venir, cases à cocher, "
-                + "et capture Écrire, Dicter ou Photo."
+            "Vos notes du jour et à venir, cases à cocher, "
+                + "Écrire, Dicter ou Photo."
         )
         .supportedFamilies([
             .systemSmall, .systemMedium, .systemLarge,
-            .accessoryRectangular, .accessoryInline,
+            .accessoryRectangular, .accessoryCircular,
+            .accessoryInline,
         ])
     }
 }
+
+// MARK: Palette — miroir du design system de l'app
+
+/// Noir #0A0A0A / blanc #FFFFFF, encre #FAFAFA / #0A0A0A, gris
+/// dérivés, aucune couleur. En mode teinté, vibrant ou fond retiré,
+/// on rend la main au système : encre sémantique, fond
+/// transparent, seuls les éléments `widgetAccentable` prennent
+/// la teinte.
+private struct Palette {
+    var background: Color
+    var ink: Color
+    var inkSecondary: Color
+    var hairline: Color
+    var accent: Color
+    var accentText: Color
+    var onAccent: Color
+    var buttonFill: Color
+
+    static func make(
+        colorScheme: ColorScheme,
+        renderingMode: WidgetRenderingMode,
+        showsBackground: Bool
+    ) -> Palette {
+        guard renderingMode == .fullColor, showsBackground else {
+            return Palette(
+                background: .clear,
+                ink: .primary,
+                inkSecondary: .secondary,
+                hairline: .primary.opacity(0.16),
+                accent: .primary,
+                accentText: .primary,
+                onAccent: colorScheme == .dark ? .black : .white,
+                buttonFill: .primary.opacity(0.12)
+            )
+        }
+        let isDark = colorScheme == .dark
+        func hex(_ value: UInt32) -> Color {
+            Color(
+                red: Double((value >> 16) & 0xFF) / 255,
+                green: Double((value >> 8) & 0xFF) / 255,
+                blue: Double(value & 0xFF) / 255
+            )
+        }
+        let ink = isDark ? hex(0xFAFAFA) : hex(0x0A0A0A)
+        return Palette(
+            background: isDark ? hex(0x0A0A0A) : hex(0xFFFFFF),
+            ink: ink,
+            inkSecondary: ink.opacity(0.55),
+            hairline: ink.opacity(0.10),
+            accent: ink,
+            accentText: ink.opacity(0.55),
+            onAccent: isDark ? hex(0x0A0A0A) : hex(0xFFFFFF),
+            buttonFill: ink.opacity(0.06)
+        )
+    }
+}
+
+// MARK: Vue
 
 struct CadenceWidgetView: View {
     var entry: CadenceEntry
     @Environment(\.widgetFamily) private var family
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.widgetRenderingMode) private var renderingMode
+    @Environment(\.showsWidgetContainerBackground)
+    private var showsBackground
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    private var isDark: Bool { colorScheme == .dark }
-    private var background: Color {
-        isDark ? Color(red: 0.04, green: 0.04, blue: 0.04) : .white
+    private var palette: Palette {
+        Palette.make(
+            colorScheme: colorScheme,
+            renderingMode: renderingMode,
+            showsBackground: showsBackground
+        )
     }
-    private var ink: Color { isDark ? .white : .black }
-    private var inkSecondary: Color {
-        isDark ? .white.opacity(0.62) : .black.opacity(0.58)
-    }
-    private var hairline: Color {
-        isDark ? .white.opacity(0.10) : .black.opacity(0.08)
-    }
-    private var buttonFill: Color {
-        isDark ? .white.opacity(0.10) : .black.opacity(0.06)
-    }
-    private var accent: Color {
-        Color(red: 1.0, green: 0.78, blue: 0.16)
+    private var now: Date { entry.date }
+    private var snapshot: WidgetSnapshot? { entry.snapshot }
+    private var isAccessibilitySize: Bool {
+        dynamicTypeSize.isAccessibilitySize
     }
 
     var body: some View {
@@ -146,6 +239,8 @@ struct CadenceWidgetView: View {
             switch family {
             case .accessoryInline:
                 inlineView
+            case .accessoryCircular:
+                circularView
             case .accessoryRectangular:
                 rectangularView
             case .systemLarge:
@@ -156,96 +251,85 @@ struct CadenceWidgetView: View {
                 smallView
             }
         }
-        .containerBackground(background, for: .widget)
-        .widgetURL(CadenceShared.DeepLink.today.url)
+        .containerBackground(palette.background, for: .widget)
+        .widgetURL(CadenceShared.DeepLink.notes.url)
     }
 
-    // MARK: Petit — prochaine échéance + Capturer
+    // MARK: Petit — prochaine échéance + Écrire
 
     private var smallView: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             header
-            if let snapshot = entry.snapshot {
-                if let first = snapshot.todayItems.first
-                    ?? snapshot.upcomingItems.first {
-                    Text(first.title)
-                        .font(.headline)
-                        .foregroundStyle(ink)
-                        .lineLimit(3)
+            Spacer(minLength: 2)
+            if let snapshot {
+                if let next = snapshot.nextDeadline(at: now) {
+                    Text(next.title)
+                        .font(.system(.title3).weight(.semibold))
+                        .foregroundStyle(palette.ink)
+                        .lineLimit(2)
                         .minimumScaleFactor(0.85)
-                    Text(dateText(first))
-                        .font(.caption)
-                        .foregroundStyle(inkSecondary)
+                    Text(relativeText(next))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(
+                            next.isOverdue(at: now)
+                                ? palette.ink : palette.inkSecondary
+                        )
                         .lineLimit(1)
+                        .invalidatableContent()
                     if snapshot.todayCount > 1 {
-                        Text("et \(snapshot.todayCount - 1) de plus aujourd'hui")
+                        Text("\(snapshot.todayCount) choses aujourd'hui")
                             .font(.caption2)
-                            .foregroundStyle(inkSecondary)
+                            .foregroundStyle(palette.inkSecondary)
+                            .lineLimit(1)
                     }
                 } else {
-                    Text("Journée dégagée.")
-                        .font(.headline)
-                        .foregroundStyle(ink)
-                    Text("Déchargez une pensée, Cadence la trie.")
-                        .font(.caption)
-                        .foregroundStyle(inkSecondary)
-                        .lineLimit(2)
+                    emptyTitle
                 }
             } else {
-                welcomeText
+                welcomeTitle
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: 2)
             HStack(spacing: 6) {
-                capturePill(
-                    label: "Capturer",
-                    symbol: "plus",
-                    link: .captureWrite,
-                    prominent: true
-                )
+                writePill
                 iconLink(
-                    symbol: "mic.fill",
+                    symbol: "mic",
                     link: .captureDictate,
                     label: "Dicter dans Cadence"
+                )
+                iconLink(
+                    symbol: "camera",
+                    link: .capturePhoto,
+                    label: "Photographier dans Cadence"
                 )
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 
-    // MARK: Moyen — liste du jour + prise de notes
+    // MARK: Moyen — la liste du jour + Écrire
 
     private var mediumView: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
-                .padding(.bottom, 7)
-            if let snapshot = entry.snapshot {
+            header.padding(.bottom, 6)
+            if let snapshot {
                 if !snapshot.todayItems.isEmpty {
                     listRows(
-                        Array(snapshot.todayItems.prefix(3)),
-                        titleLines: 1
+                        snapshot.todayItems,
+                        limit: isAccessibilitySize ? 2 : 3,
+                        totalCount: snapshot.todayCount
                     )
-                    if snapshot.todayCount > 3 {
-                        Text("et \(snapshot.todayCount - 3) de plus aujourd'hui")
-                            .font(.caption2)
-                            .foregroundStyle(inkSecondary)
-                            .padding(.top, 3)
-                    }
                 } else if !snapshot.upcomingItems.isEmpty {
                     sectionLabel("À venir")
                     listRows(
-                        Array(snapshot.upcomingItems.prefix(2)),
-                        titleLines: 1
+                        snapshot.upcomingItems,
+                        limit: isAccessibilitySize ? 2 : 3,
+                        totalCount: snapshot.upcomingCount
                     )
                 } else {
-                    Text("Journée dégagée.")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(ink)
-                    Text("Déchargez une pensée, Cadence la trie.")
-                        .font(.caption)
-                        .foregroundStyle(inkSecondary)
+                    emptyTitle
                 }
             } else {
-                welcomeText
+                welcomeTitle
             }
             Spacer(minLength: 4)
             captureBar
@@ -253,54 +337,39 @@ struct CadenceWidgetView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 
-    // MARK: Grand — aujourd'hui et à venir, en liste
+    // MARK: Grand — aujourd'hui, à venir
 
     private var largeView: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
-                .padding(.bottom, 9)
-            if let snapshot = entry.snapshot {
+            header.padding(.bottom, 7)
+            if let snapshot {
                 if snapshot.todayItems.isEmpty
                     && snapshot.upcomingItems.isEmpty {
-                    Text("Journée dégagée.")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(ink)
-                    Text(
-                        "Déchargez une pensée en vrac : Cadence la "
-                            + "trie en tâches et rendez-vous datés."
-                    )
-                    .font(.subheadline)
-                    .foregroundStyle(inkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 4)
+                    emptyTitle
                 } else {
                     if !snapshot.todayItems.isEmpty {
                         sectionLabel("Aujourd'hui")
                         listRows(
-                            Array(snapshot.todayItems.prefix(5)),
-                            titleLines: 2
+                            snapshot.todayItems,
+                            limit: isAccessibilitySize ? 2 : 4,
+                            totalCount: snapshot.todayCount
                         )
-                        if snapshot.todayCount > 5 {
-                            Text(
-                                "et \(snapshot.todayCount - 5) de plus "
-                                    + "aujourd'hui"
-                            )
-                            .font(.caption2)
-                            .foregroundStyle(inkSecondary)
-                            .padding(.top, 3)
-                        }
                     }
                     if !snapshot.upcomingItems.isEmpty {
                         sectionLabel("À venir")
-                            .padding(.top, snapshot.todayItems.isEmpty ? 0 : 11)
+                            .padding(
+                                .top,
+                                snapshot.todayItems.isEmpty ? 0 : 10
+                            )
                         listRows(
-                            Array(snapshot.upcomingItems.prefix(4)),
-                            titleLines: 1
+                            snapshot.upcomingItems,
+                            limit: isAccessibilitySize ? 2 : 3,
+                            totalCount: snapshot.upcomingCount
                         )
                     }
                 }
             } else {
-                welcomeText
+                welcomeTitle
             }
             Spacer(minLength: 8)
             captureBar
@@ -313,47 +382,77 @@ struct CadenceWidgetView: View {
     private var rectangularView: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 4) {
-                Image(systemName: "sparkles")
+                Image(systemName: "square.and.pencil")
                     .font(.caption2.weight(.bold))
+                    .widgetAccentable()
+                    .accessibilityHidden(true)
                 Text("Cadence")
                     .font(.caption.weight(.semibold))
-                if let count = entry.snapshot?.todayCount, count > 0 {
+                if let count = snapshot?.todayCount, count > 0 {
                     Text("· \(count) aujourd'hui")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .invalidatableContent()
                 }
             }
-            if let snapshot = entry.snapshot,
-               let first = snapshot.todayItems.first
-                ?? snapshot.upcomingItems.first {
-                Text(first.title)
+            if let snapshot, let next = snapshot.nextDeadline(at: now) {
+                Text(next.title)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(2)
                     .minimumScaleFactor(0.85)
-                Text(dateText(first))
+                    .privacySensitive()
+                Text(relativeText(next))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-            } else if entry.snapshot != nil {
-                Text("Journée dégagée.")
+                    .invalidatableContent()
+            } else if snapshot != nil {
+                Text("Rien aujourd'hui.")
                     .font(.subheadline.weight(.semibold))
             } else {
-                Text("Touchez pour capturer.")
+                Text("Touchez pour écrire.")
                     .font(.subheadline.weight(.semibold))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .widgetAccentable()
+        .accessibilityElement(children: .combine)
+    }
+
+    private var circularView: some View {
+        ZStack {
+            AccessoryWidgetBackground()
+            if let count = snapshot?.todayCount, count > 0 {
+                VStack(spacing: 0) {
+                    Text("\(count)")
+                        .font(.title3.weight(.bold))
+                        .monospacedDigit()
+                        .widgetAccentable()
+                        .invalidatableContent()
+                    Text("à faire")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Image(systemName: "checkmark")
+                    .font(.headline.weight(.bold))
+                    .widgetAccentable()
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+            (snapshot?.todayCount ?? 0) > 0
+                ? "Cadence, \(snapshot?.todayCount ?? 0) choses aujourd'hui"
+                : "Cadence, rien aujourd'hui"
+        )
     }
 
     private var inlineView: some View {
         Group {
-            if let snapshot = entry.snapshot,
-               let first = snapshot.todayItems.first
-                ?? snapshot.upcomingItems.first {
-                Text("Cadence · \(first.title)")
+            if let snapshot, let next = snapshot.nextDeadline(at: now) {
+                Text("Cadence · \(next.title)")
+                    .privacySensitive()
             } else {
-                Text("Cadence · journée dégagée")
+                Text("Cadence · rien aujourd'hui")
             }
         }
     }
@@ -362,145 +461,239 @@ struct CadenceWidgetView: View {
 
     private var header: some View {
         HStack(spacing: 5) {
-            Circle()
-                .fill(accent)
-                .frame(width: 7, height: 7)
-            Text("CADENCE")
-                .font(.caption2.weight(.bold))
-                .tracking(1.4)
-                .foregroundStyle(inkSecondary)
+            Text("Cadence")
+                .font(.system(.caption).weight(.semibold))
+                .foregroundStyle(palette.inkSecondary)
             Spacer(minLength: 0)
-            Text(
-                Date().formatted(
-                    .dateTime.weekday(.abbreviated).day()
-                        .locale(Locale(identifier: "fr_FR"))
-                )
-            )
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(inkSecondary)
-            if let count = entry.snapshot?.todayCount, count > 0 {
-                Text("\(count)")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(accent, in: .capsule)
-            }
+            Text(dayLabel)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(palette.inkSecondary)
+                .invalidatableContent()
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Cadence")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(headerAccessibilityLabel)
+    }
+
+    private var headerAccessibilityLabel: String {
+        let day = now.formatted(
+            .dateTime.weekday(.wide).day().month(.wide)
+                .locale(Locale(identifier: "fr_FR"))
+        )
+        if let count = snapshot?.todayCount, count > 0 {
+            return "Cadence, \(day), \(count) choses aujourd'hui"
+        }
+        return "Cadence, \(day)"
+    }
+
+    private var dayLabel: String {
+        now.formatted(
+            .dateTime.weekday(.abbreviated).day()
+                .locale(Locale(identifier: "fr_FR"))
+        )
+    }
+
+    private var emptyTitle: some View {
+        Text("Rien aujourd'hui.")
+            .font(.system(.title3).weight(.semibold))
+            .foregroundStyle(palette.ink)
+    }
+
+    private var welcomeTitle: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Vos notes, ici.")
+                .font(.system(.title3).weight(.semibold))
+                .foregroundStyle(palette.ink)
+            Text("Ouvrez Cadence une fois.")
+                .font(.caption)
+                .foregroundStyle(palette.inkSecondary)
+        }
     }
 
     private func sectionLabel(_ text: String) -> some View {
-        Text(text.uppercased())
-            .font(.caption2.weight(.bold))
-            .tracking(1.1)
-            .foregroundStyle(inkSecondary)
-            .padding(.bottom, 4)
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(palette.inkSecondary)
+            .padding(.bottom, 3)
+            .accessibilityAddTraits(.isHeader)
     }
 
-    private func listRows(_ items: [WidgetItem], titleLines: Int) -> some View {
-        VStack(spacing: 0) {
-            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                if index > 0 {
-                    Rectangle()
-                        .fill(hairline)
-                        .frame(height: 1)
-                        .padding(.leading, 27)
-                }
-                itemRow(item, titleLines: titleLines)
+    private func listRows(
+        _ items: [WidgetItem], limit: Int, totalCount: Int
+    ) -> some View {
+        let shown = Array(items.prefix(limit))
+        let hidden = max(0, totalCount - shown.count)
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(shown.enumerated()), id: \.element.id) { index, item in
+                itemRow(item, isLast: index == shown.count - 1 && hidden == 0)
+            }
+            if hidden > 0 {
+                Text("et \(hidden) de plus")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(palette.inkSecondary)
+                    .padding(.leading, 30)
+                    .padding(.top, 2)
             }
         }
     }
 
-    private func itemRow(_ item: WidgetItem, titleLines: Int) -> some View {
-        HStack(alignment: .center, spacing: 8) {
-            if item.isEvent {
-                Image(systemName: "calendar")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(accent)
-                    .frame(width: 19, height: 19)
-                    .accessibilityHidden(true)
-            } else {
-                // Case interactive : termine la tâche depuis le
-                // widget, sans ouvrir l'app.
-                Button(intent: CompleteFromWidgetIntent(itemID: item.id)) {
-                    Image(
-                        systemName: item.isHighPriority
-                            ? "exclamationmark.circle" : "circle"
-                    )
-                    .font(.system(size: 17, weight: .regular))
-                    .foregroundStyle(
-                        item.isHighPriority ? accent : inkSecondary
-                    )
-                    .frame(width: 19, height: 19)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Terminer : \(item.title)")
-            }
+    /// Ligne sobre, miroir de la page Notes : case si tâche/liste
+    /// datée, glyphe sinon, titre SF, échéance grise à droite.
+    private func itemRow(_ item: WidgetItem, isLast: Bool) -> some View {
+        let overdue = item.isOverdue(at: now)
+        return HStack(alignment: .center, spacing: 8) {
+            leadingControl(item, overdue: overdue)
+                .frame(width: 22)
             Text(item.title)
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(ink)
-                .lineLimit(titleLines)
-                .minimumScaleFactor(0.85)
-            Spacer(minLength: 6)
-            Text(shortDateText(item))
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(inkSecondary)
+                .font(.system(.footnote).weight(.medium))
+                .foregroundStyle(palette.ink)
                 .lineLimit(1)
-                .layoutPriority(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityLabel(rowAccessibilityLabel(item))
+            if let date = item.date {
+                Text(deadlineText(item, date: date))
+                    .font(
+                        .caption2.weight(
+                            overdue || Calendar.current.isDateInToday(date)
+                                ? .semibold : .regular
+                        )
+                    )
+                    .foregroundStyle(
+                        overdue || Calendar.current.isDateInToday(date)
+                            ? palette.ink : palette.inkSecondary
+                    )
+                    .lineLimit(1)
+                    .fixedSize()
+                    .accessibilityHidden(true)
+            }
         }
-        .padding(.vertical, 4)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(item.title), \(dateText(item))")
+        .frame(minHeight: 30)
+        .overlay(alignment: .bottom) {
+            if !isLast {
+                Rectangle()
+                    .fill(palette.hairline)
+                    .frame(height: 1)
+                    .padding(.leading, 30)
+            }
+        }
     }
 
-    /// Prise de notes : Écrire, Dicter, Photo — chaque bouton
-    /// ouvre la capture directement dans le bon mode.
+    @ViewBuilder
+    private func leadingControl(_ item: WidgetItem, overdue: Bool) -> some View {
+        if !item.isEvent, item.date != nil {
+            // Case interactive : termine sans ouvrir l'app.
+            // Point d'encre au centre si prioritaire.
+            Button(intent: CompleteFromWidgetIntent(itemID: item.id)) {
+                ZStack {
+                    Circle()
+                        .strokeBorder(
+                            overdue ? palette.ink : palette.inkSecondary,
+                            lineWidth: 1.6
+                        )
+                        .frame(width: 19, height: 19)
+                    if item.isHighPriority {
+                        Circle()
+                            .fill(palette.accent)
+                            .frame(width: 7, height: 7)
+                            .widgetAccentable()
+                    }
+                }
+                .frame(width: 30, height: 30)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Terminer : \(item.title)")
+        } else {
+            Image(systemName: glyphSymbol(item))
+                .font(.system(size: 12, weight: .regular))
+                .foregroundStyle(palette.inkSecondary)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func glyphSymbol(_ item: WidgetItem) -> String {
+        switch item.kindLabel {
+        case "Événement": "calendar"
+        case "Idée": "lightbulb"
+        case "Liste": "list.bullet"
+        case "Note": "text.alignleft"
+        default: "circle.dashed"
+        }
+    }
+
+    private func rowAccessibilityLabel(_ item: WidgetItem) -> String {
+        var parts = [item.title, item.kindLabel]
+        if let date = item.date {
+            parts.append(dayText(date))
+            if item.hasTime {
+                parts.append(
+                    date.formatted(date: .omitted, time: .shortened)
+                )
+            }
+        }
+        if item.isOverdue(at: now) { parts.append("en retard") }
+        return parts.joined(separator: ", ")
+    }
+
+    // MARK: Écrire, Dicter, Photo
+
     private var captureBar: some View {
         HStack(spacing: 6) {
-            capturePill(
-                label: "Écrire",
-                symbol: "keyboard",
-                link: .captureWrite,
-                prominent: true
-            )
+            writePill
             capturePill(
                 label: "Dicter",
-                symbol: "mic.fill",
-                link: .captureDictate,
-                prominent: false
+                symbol: "mic",
+                link: .captureDictate
             )
             capturePill(
                 label: "Photo",
-                symbol: "camera.fill",
-                link: .capturePhoto,
-                prominent: false
+                symbol: "camera",
+                link: .capturePhoto
             )
         }
+    }
+
+    private var writePill: some View {
+        Link(destination: CadenceShared.DeepLink.write.url) {
+            HStack(spacing: 4) {
+                Image(systemName: "square.and.pencil")
+                    .font(.caption.weight(.semibold))
+                    .accessibilityHidden(true)
+                if !isAccessibilitySize {
+                    Text("Écrire")
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                }
+            }
+            .foregroundStyle(palette.onAccent)
+            .frame(maxWidth: .infinity)
+            .frame(height: isAccessibilitySize ? 38 : 32)
+            .background(palette.accent, in: .capsule)
+            .widgetAccentable()
+        }
+        .accessibilityLabel("Écrire dans Cadence")
     }
 
     private func capturePill(
         label: String,
         symbol: String,
-        link: CadenceShared.DeepLink,
-        prominent: Bool
+        link: CadenceShared.DeepLink
     ) -> some View {
         Link(destination: link.url) {
             HStack(spacing: 4) {
                 Image(systemName: symbol)
-                    .font(.caption.weight(.bold))
-                Text(label)
                     .font(.caption.weight(.semibold))
-                    .lineLimit(1)
+                    .accessibilityHidden(true)
+                if !isAccessibilitySize {
+                    Text(label)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                }
             }
-            .foregroundStyle(prominent ? .black : ink)
+            .foregroundStyle(palette.ink)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 7)
-            .background(
-                prominent ? accent : buttonFill,
-                in: .capsule
-            )
+            .frame(height: isAccessibilitySize ? 38 : 32)
+            .background(palette.buttonFill, in: .capsule)
         }
         .accessibilityLabel("\(label) dans Cadence")
     }
@@ -512,88 +705,121 @@ struct CadenceWidgetView: View {
     ) -> some View {
         Link(destination: link.url) {
             Image(systemName: symbol)
-                .font(.caption.weight(.bold))
-                .foregroundStyle(ink)
-                .frame(width: 30, height: 30)
-                .background(buttonFill, in: .circle)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(palette.ink)
+                .frame(width: 32, height: 32)
+                .background(palette.buttonFill, in: .circle)
+                .accessibilityHidden(true)
         }
         .accessibilityLabel(label)
     }
 
-    private var welcomeText: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text("Votre journée, triée ici.")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(ink)
-                .fixedSize(horizontal: false, vertical: true)
-            Text("Ouvrez Cadence une fois pour synchroniser la liste.")
-                .font(.caption)
-                .foregroundStyle(inkSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
     // MARK: Dates
 
-    private func dateText(_ item: WidgetItem) -> String {
-        guard let date = item.date else { return item.kindLabel }
+    /// Échéance à droite, même règle que l'app : heure seulement
+    /// si elle a été dite.
+    private func deadlineText(_ item: WidgetItem, date: Date) -> String {
         let calendar = Calendar.current
-        let day: String
-        if calendar.isDateInToday(date) {
-            day = "Aujourd'hui"
-        } else if calendar.isDateInTomorrow(date) {
-            day = "Demain"
-        } else {
-            day = date.formatted(
-                .dateTime.weekday(.abbreviated).day().month(.abbreviated)
+        let time = date.formatted(date: .omitted, time: .shortened)
+        if calendar.isDate(date, inSameDayAs: now) {
+            return item.hasTime ? time : "aujourd'hui"
+        }
+        if isTomorrow(date) {
+            return item.hasTime ? "demain \(time)" : "demain"
+        }
+        if calendar.isDateInYesterday(date) {
+            return item.hasTime ? "hier \(time)" : "hier"
+        }
+        let days = calendar.dateComponents(
+            [.day],
+            from: calendar.startOfDay(for: now),
+            to: calendar.startOfDay(for: date)
+        ).day ?? 0
+        if days > 1, days < 7 {
+            let weekday = date.formatted(
+                .dateTime.weekday(.abbreviated)
                     .locale(Locale(identifier: "fr_FR"))
             )
-        }
-        if item.hasTime {
-            return "\(item.kindLabel) · \(day) · "
-                + date.formatted(date: .omitted, time: .shortened)
-        }
-        return "\(item.kindLabel) · \(day)"
-    }
-
-    /// Date courte en bout de ligne : heure si aujourd'hui,
-    /// jour sinon. Jamais d'heure inventée.
-    private func shortDateText(_ item: WidgetItem) -> String {
-        guard let date = item.date else { return "" }
-        let calendar = Calendar.current
-        if calendar.isDateInToday(date) {
-            return item.hasTime
-                ? date.formatted(date: .omitted, time: .shortened)
-                : "Auj."
-        }
-        if calendar.isDateInTomorrow(date) {
-            return item.hasTime
-                ? "Dem. " + date.formatted(date: .omitted, time: .shortened)
-                : "Demain"
+            return item.hasTime ? "\(weekday) \(time)" : weekday
         }
         let day = date.formatted(
-            .dateTime.weekday(.abbreviated).day()
+            .dateTime.day().month(.abbreviated)
                 .locale(Locale(identifier: "fr_FR"))
         )
-        return item.hasTime
-            ? day + " · " + date.formatted(date: .omitted, time: .shortened)
-            : day
+        return item.hasTime ? "\(day) \(time)" : day
+    }
+
+    private func relativeText(_ item: WidgetItem) -> String {
+        guard let date = item.date else { return item.kindLabel }
+        let calendar = Calendar.current
+        let time = date.formatted(date: .omitted, time: .shortened)
+        if item.isOverdue(at: now) {
+            return item.hasTime
+                ? "En retard · \(dayText(date)) \(time)"
+                : "En retard · \(dayText(date))"
+        }
+        if item.hasTime {
+            let minutes = Int(date.timeIntervalSince(now) / 60)
+            if minutes >= 0, minutes < 90 {
+                return minutes <= 1
+                    ? "Maintenant · \(time)"
+                    : "Dans \(minutes) min · \(time)"
+            }
+        }
+        if calendar.isDate(date, inSameDayAs: now) {
+            return item.hasTime ? "Aujourd'hui · \(time)" : "Aujourd'hui"
+        }
+        if isTomorrow(date) {
+            return item.hasTime ? "Demain · \(time)" : "Demain"
+        }
+        return item.hasTime ? "\(dayText(date)) · \(time)" : dayText(date)
+    }
+
+    private func isTomorrow(_ date: Date) -> Bool {
+        let calendar = Calendar.current
+        guard let tomorrow = calendar.date(
+            byAdding: .day, value: 1, to: now
+        ) else { return false }
+        return calendar.isDate(date, inSameDayAs: tomorrow)
+    }
+
+    private func dayText(_ date: Date) -> String {
+        let calendar = Calendar.current
+        if calendar.isDate(date, inSameDayAs: now) { return "Aujourd'hui" }
+        if isTomorrow(date) { return "Demain" }
+        if let yesterday = calendar.date(
+            byAdding: .day, value: -1, to: now
+        ), calendar.isDate(date, inSameDayAs: yesterday) {
+            return "Hier"
+        }
+        return date.formatted(
+            .dateTime.weekday(.abbreviated).day().month(.abbreviated)
+                .locale(Locale(identifier: "fr_FR"))
+        )
     }
 }
 
 // MARK: Terminer depuis le widget
 
-/// Case interactive de la liste : dépose l'action dans le
-/// groupe partagé, retire la ligne de l'instantané tout de
-/// suite, recharge les timelines. L'app applique à sa
-/// prochaine ouverture et republie la vérité. Si le groupe
-/// n'est pas accordé, rien ne bouge — pas de fausse coche.
+/// Case interactive : dépose l'action dans le groupe partagé,
+/// retire la ligne de l'instantané tout de suite, recharge les
+/// timelines. L'app applique à sa prochaine ouverture et
+/// republie la vérité. Si le groupe n'est pas accordé, rien ne
+/// bouge — pas de fausse coche.
 struct CompleteFromWidgetIntent: AppIntent {
     static let title: LocalizedStringResource = "Terminer depuis le widget"
+    static let description = IntentDescription(
+        "Termine une tâche depuis la liste du widget Cadence.",
+        categoryName: "Tâches"
+    )
     static let isDiscoverable = false
 
     @Parameter(title: "Élément")
     var itemID: String
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Terminer une tâche depuis le widget")
+    }
 
     init() {
         itemID = ""
@@ -606,30 +832,36 @@ struct CompleteFromWidgetIntent: AppIntent {
     func perform() async throws -> some IntentResult {
         guard let id = UUID(uuidString: itemID) else { return .result() }
         let action = PendingWidgetAction(kind: .complete, itemID: id)
-        if action.enqueue(), var snapshot = WidgetSnapshot.read() {
+        guard action.enqueue() else { return .result() }
+        if var snapshot = WidgetSnapshot.read() {
             snapshot.removeItem(id: id)
-            WidgetCenter.shared.reloadAllTimelines()
         }
+        WidgetCenter.shared.reloadAllTimelines()
         return .result()
     }
 }
 
 // MARK: Contrôle Centre de l'iPhone et bouton Action
 
-/// Intent du contrôle : ouvre Cadence directement sur la
-/// capture. Vit dans l'extension, comme l'exige le système.
+/// Intent du contrôle : ouvre Cadence directement sur la page
+/// Écrire. Vit dans l'extension, comme l'exige le système. La
+/// destination passe par les préférences du groupe partagé,
+/// consommée par l'app au premier plan.
 struct OpenCaptureControlIntent: AppIntent {
-    static let title: LocalizedStringResource = "Capturer dans Cadence"
+    static let title: LocalizedStringResource = "Écrire dans Cadence"
+    static let description = IntentDescription(
+        "Ouvre Cadence directement sur la page Écrire.",
+        categoryName: "Capture"
+    )
     static let openAppWhenRun = true
     static let isDiscoverable = false
 
+    static var parameterSummary: some ParameterSummary {
+        Summary("Écrire dans Cadence")
+    }
+
     func perform() async throws -> some IntentResult {
-        // L'ouverture se fait par lien profond côté app ; le
-        // contrôle demande l'écran de capture via les
-        // préférences du groupe résolu (v20), consommées au
-        // premier plan.
-        CadenceShared.sharedDefaults?
-            .set("capture", forKey: "cadence.pendingDestination")
+        CadenceShared.requestCaptureDestination()
         return .result()
     }
 }
@@ -638,10 +870,38 @@ struct CadenceCaptureControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: CadenceShared.controlKind) {
             ControlWidgetButton(action: OpenCaptureControlIntent()) {
-                Label("Capturer", systemImage: "plus.circle.fill")
+                Label("Écrire", systemImage: "square.and.pencil")
             }
         }
-        .displayName("Capturer dans Cadence")
-        .description("Déchargez une pensée en vrac, Cadence la trie sur l'appareil.")
+        .displayName("Écrire dans Cadence")
+        .description(
+            "Ouvre la page Écrire : déchargez en vrac, Cadence trie sur l'appareil."
+        )
     }
+}
+
+// MARK: Aperçus
+
+#Preview(as: .systemSmall) {
+    CadenceHomeWidget()
+} timeline: {
+    CadenceEntry(date: .now, snapshot: .sample)
+}
+
+#Preview(as: .systemMedium) {
+    CadenceHomeWidget()
+} timeline: {
+    CadenceEntry(date: .now, snapshot: .sample)
+}
+
+#Preview(as: .systemLarge) {
+    CadenceHomeWidget()
+} timeline: {
+    CadenceEntry(date: .now, snapshot: .sample)
+}
+
+#Preview(as: .accessoryRectangular) {
+    CadenceHomeWidget()
+} timeline: {
+    CadenceEntry(date: .now, snapshot: .sample)
 }
