@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>Cadence</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>fr</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+	</array>
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string></string>
+	</dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Cadence utilise le micro pour transcrire vos captures vocales, entièrement sur votre iPhone.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Cadence transcrit votre voix en texte sur l'appareil, sans envoi vers un serveur.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Cadence photographie vos documents pour en extraire le texte, sur l'appareil.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Cadence lit le texte des images que vous choisissez, sur l'appareil.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.cadence.app</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>cadence</string>
+			</array>
+		</dict>
+	</array>
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
+</dict>
+</plist>

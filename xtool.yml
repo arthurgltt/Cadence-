@@ -1,0 +1,10 @@
+version: 1
+bundleID: com.cadence.app
+product: Cadence
+infoPath: Resources/Info.plist
+iconPath: Resources/AppIcon.png
+entitlementsPath: Resources/Cadence.entitlements
+extensions:
+  - product: CadenceWidget
+    infoPath: Resources/Widget-Info.plist
+    entitlementsPath: Resources/Widget.entitlements

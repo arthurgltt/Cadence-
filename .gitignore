@@ -1,0 +1,41 @@
+# macOS
+.DS_Store
+
+# SwiftPM / build
+.build/
+.swiftpm/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+
+# xtool
+xtool/
+.bsp/
+
+# Artefacts d'installation — jamais versionnés
+*.ipa
+*.app
+*.appex
+*.dSYM
+
+# Modèles locaux — téléchargés par l'app, jamais versionnés
+*.gguf
+*.gguf.resume
+
+# Icône restaurée depuis Resources/AppIcon.png.b64
+# (python3 Tools/restore-app-icon.py)
+Resources/AppIcon.png
+
+# Données utilisateur et exports
+data.json
+cadence-export.md
+widget-snapshot.json
+widget-pending-actions.json
+
+# Secrets et signature
+*.p12
+*.cer
+*.mobileprovision
+*.provisionprofile
+.env
+.env.*
