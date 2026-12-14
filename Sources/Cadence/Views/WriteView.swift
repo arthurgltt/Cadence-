@@ -30,6 +30,7 @@ struct WriteView: View {
     @Environment(AppStore.self) private var store
     @Environment(CaptureEngine.self) private var engine
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var isActive: Bool = true
     /// Mode demandé à l'ouverture (widget, Siri, dock).
@@ -63,12 +64,15 @@ struct WriteView: View {
     /// Hauteur adaptative : la bulle grandit avec le texte,
     /// sans jamais manger l'écran.
     private var editorHeight: CGFloat {
+        let scale = pageFontSize / 20
+        let charactersPerLine = max(13, 34 / Double(scale))
         let lines = text.split(
             separator: "\n", omittingEmptySubsequences: false
         ).reduce(0) { total, line in
-            total + max(1, Int(ceil(Double(line.count) / 34)))
+            total + max(1, Int(ceil(Double(line.count) / charactersPerLine)))
         }
-        return min(max(CGFloat(max(lines, 1)) * 27 + 14, 58), 216)
+        let measured = CGFloat(max(lines, 1)) * 27 * scale + 14 * scale
+        return min(max(measured, 58 * scale), min(216 * scale, 320))
     }
 
     var body: some View {
@@ -96,9 +100,14 @@ struct WriteView: View {
             }
             controls
         }
-        .background(.ultraThinMaterial, in: .rect(cornerRadius: 30))
+        .background {
+            if !reduceTransparency {
+                RoundedRectangle(cornerRadius: 30).fill(.ultraThinMaterial)
+            }
+        }
         .background(
-            DS.surface.opacity(0.72), in: .rect(cornerRadius: 30)
+            DS.surface.opacity(reduceTransparency ? 1 : 0.72),
+            in: .rect(cornerRadius: 30)
         )
         .overlay {
             RoundedRectangle(cornerRadius: 30)
@@ -185,14 +194,14 @@ struct WriteView: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(DS.inkSecondary)
-                        .frame(width: 36, height: 36)
+                        .frame(width: 44, height: 44)
                         .contentShape(.circle)
                 }
                 .buttonStyle(CadencePressStyle())
                 .accessibilityLabel("Fermer")
             }
         }
-        .frame(height: 34)
+        .frame(height: 44)
         .padding(.horizontal, DS.Space.xs)
         .contentShape(.rect)
         .gesture(
@@ -366,7 +375,7 @@ struct WriteView: View {
         .lineLimit(2...7)
         .padding(.horizontal, DS.margin)
         .padding(.vertical, 10)
-        .frame(minHeight: 74, alignment: .topLeading)
+        .frame(minHeight: max(74, pageFontSize * 3.7), alignment: .topLeading)
         .accessibilityLabel("Capturer")
         .accessibilityHint("Écrivez en vrac, puis touchez Envoyer")
     }

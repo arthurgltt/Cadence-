@@ -27,13 +27,18 @@ enum CadenceTab: Int, CaseIterable {
     var symbol: String {
         switch self {
         case .day: "sun.max"
-        case .notes: "note.text"
+        case .notes: "book.closed"
         }
     }
 
-    /// Même symbole actif/inactif : seul le poids et le plein
-    /// d'encre disent l'état, aucune icône décorative.
-    var activeSymbol: String { symbol }
+    /// La variante pleine confirme la sélection d'un simple fondu
+    /// de symbole : soleil pour le jour, carnet pour les notes.
+    var activeSymbol: String {
+        switch self {
+        case .day: "sun.max.fill"
+        case .notes: "book.closed.fill"
+        }
+    }
 }
 
 struct NotesView: View {
@@ -105,8 +110,9 @@ struct NotesView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(DS.inkSecondary)
+                    .symbolEffect(.bounce.byLayer, value: searchExpanded && !reduceMotion)
                     .accessibilityHidden(true)
-                TextField("", text: $query)
+                TextField("Rechercher une note", text: $query)
                     .font(DS.Text.interface)
                     .foregroundStyle(DS.ink)
                     .tint(DS.ink)
@@ -140,6 +146,7 @@ struct NotesView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 16, weight: .medium))
                         .foregroundStyle(DS.inkSecondary)
+                        .symbolEffect(.bounce.byLayer, value: searchExpanded && !reduceMotion)
                         .frame(width: 44, height: 44)
                         .contentShape(.rect)
                 }
@@ -147,7 +154,7 @@ struct NotesView: View {
                 .accessibilityLabel("Rechercher")
             }
         }
-        .frame(height: 40)
+        .frame(minHeight: 48)
         .padding(.horizontal, DS.margin)
         .overlay(alignment: .bottom) {
             if searchExpanded {
@@ -231,6 +238,23 @@ struct NotesView: View {
                     .font(DS.Text.meta)
                     .foregroundStyle(DS.inkSecondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if !query.trimmingCharacters(in: .whitespaces).isEmpty {
+                Button {
+                    withAnimation(
+                        reduceMotion ? DS.Motion.fade : DS.Motion.responsive
+                    ) {
+                        query = ""
+                    }
+                    searchFocused = false
+                } label: {
+                    Label("Effacer la recherche", systemImage: "xmark.circle")
+                        .font(DS.Text.meta.weight(.medium))
+                        .foregroundStyle(DS.inkSecondary)
+                        .frame(minHeight: 44)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(CadencePressStyle())
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -513,9 +537,9 @@ struct NotesView: View {
         }
         dissolving[item.id] = 0
         Task {
-            let steps = 26
+            let steps = 36
             for step in 1...steps {
-                try? await Task.sleep(for: .milliseconds(24))
+                try? await Task.sleep(for: .milliseconds(16))
                 dissolving[item.id] = Double(step) / Double(steps)
             }
             withAnimation(DS.Motion.page) {

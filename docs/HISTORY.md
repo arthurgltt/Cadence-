@@ -1,4 +1,4 @@
-# Historique interne condensé — de la v1 de prototype à la v31
+# Historique interne condensé — de la v1 de prototype à la v32
 
 Cadence a été prototypée en vingt itérations rapides, chacune testée sur iPhone réel et corrigée à partir de captures, de vidéos et de retours d'usage. La **V1 publique (1.0.0)** correspond à l'itération interne **v20**, rebasée proprement. Les commentaires `v2`…`v20` dans le code renvoient à cette histoire : ils marquent les endroits où une régression a déjà eu lieu.
 
@@ -55,9 +55,16 @@ Après la V1 publique (v20 interne), onze itérations testées sur iPhone réel 
 - **v28** : fond de caractères teintés, bulle de saisie flottante. Gros problèmes de stabilité : rectangle noir, spinner coincé, bulle mal ancrée.
 - **v29** : stabilité — navigation plein écran, fond statique dérivant, pull-to-refresh supprimé, bulle ancrée au clavier. Validée.
 - **v30** : un seul motif, un koï en caractères ; formation précalculée et gelée. Koï jugé moche et pas animé.
-- **v31 (version actuelle, 31.0.0 build 35)** : baleine ASCII animée adaptée d'ASCII Lab (MIT, © 2026 Aleksandr Sapozhkov), smooth poussé partout, formation des caractères aux positions CoreText réelles du titre.
+- **v31 (31.0.0 build 35, version publiée avant Codex v32)** : baleine ASCII animée adaptée d'ASCII Lab (MIT, © 2026 Aleksandr Sapozhkov), smooth poussé partout, formation des caractères aux positions CoreText réelles du titre.
 
-État actuel : design monochrome deux onglets validé sur appareil, fond baleine teinté (seul endroit coloré), bulle de saisie, extraction 173/173, build release zéro warning, IPA non signé pour SideStore. Widgets/Siri : métadonnées injectées, découverte sur appareil toujours à confirmer. Aucune licence de code Cadence incluse pour l'instant.
+## Codex v32 — interface et fluidité
+
+- **Fond repensé après retour utilisateur** : la grande forme de baleine est retirée de l'interface courante. Elle devient un courant de rubans fins et de glyphes discrets, sans objet figuratif, avec des teintes désaturées et peu de contraste.
+- **Animations et icônes** : états pleins pour les deux onglets, remplacement animé des symboles, micro-retour du bouton de capture, pressions plus douces et particules pilotées localement au lieu de réévaluer la racine à chaque étape.
+- **Ergonomie** : libellé et effacement de recherche plus clairs, cible de ligne complète pour les réglages simples, commandes de fermeture agrandies, texte de capture adaptable à Dynamic Type et transparence réduite prise en charge.
+- Aucun changement au tri local, à l'extraction, aux modèles ou au format des données. Version de travail sur la branche Codex v32 ; à valider sur iPhone. Aucun build ni essai sur appareil exécuté pour cette itération.
+
+État de la V1 publique : design monochrome deux onglets, bulle de saisie, extraction 173/173, build release zéro warning, IPA non signé pour SideStore. Widgets/Siri : métadonnées injectées, découverte sur appareil toujours à confirmer. Aucune licence de code Cadence incluse pour l'instant.
 
 ## Leçons durables
 

@@ -2,9 +2,10 @@ import CadenceShared
 import SwiftUI
 import UIKit
 
-/// Racine v28 — deux onglets, Jour et Notes, sur le courant
-/// de caractères teintés (GlyphBackground, seul endroit
-/// coloré). Un tap sur + : la bulle de saisie naît du bouton
+/// Racine v32 — même geste de capture v28, courant typographique
+/// abstrait au repos et transitions d'interface plus souples.
+/// GlyphBackground reste le seul endroit coloré. Un tap sur +
+/// ouvre la bulle de saisie née du bouton
 /// par morphing liquide, curseur actif. Appui long : les
 /// modes bourgeonnent. À l'envoi, la bulle se contracte, les
 /// caractères s'en échappent vers le courant de glyphes
@@ -16,6 +17,7 @@ struct RootView: View {
     @Environment(CaptureEngine.self) private var engine
     @Environment(CadenceRuntime.self) private var runtime
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var tab: CadenceTab = .day
@@ -43,8 +45,8 @@ struct RootView: View {
     private struct Flight: Identifiable {
         var id = UUID()
         var target: CadenceTab
-        var progress: Double = 0
         var seed: UInt64
+        var startedAt: Date
     }
 
     var body: some View {
@@ -70,7 +72,7 @@ struct RootView: View {
                     NotesView(
                         tab: tab,
                         detailOpen: $detailOpen,
-                        onCompleted: { fly(to: [.notes], in: geometry.size) },
+                        onCompleted: { fly(to: [.notes]) },
                         hiddenIDs: hiddenIDs,
                         revealingIDs: revealingIDs,
                         scrollRequest: scrollRequest,
@@ -171,7 +173,7 @@ struct RootView: View {
                             y: geometry.size.height * 0.42
                         ),
                         to: dockPoint(for: flight.target, in: geometry.size),
-                        progress: flight.progress,
+                        startedAt: flight.startedAt,
                         seed: flight.seed
                     )
                 }
@@ -288,7 +290,8 @@ struct RootView: View {
                     Text(headerSubtitle)
                         .font(DS.Text.meta)
                         .foregroundStyle(DS.inkSecondary)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer()
@@ -298,6 +301,11 @@ struct RootView: View {
                 Image(systemName: "gearshape")
                     .font(.system(size: 17, weight: .regular))
                     .foregroundStyle(DS.inkSecondary)
+                    .rotationEffect(.degrees(showSettings && !reduceMotion ? 30 : 0))
+                    .animation(
+                        reduceMotion ? DS.Motion.fade : DS.Motion.icon,
+                        value: showSettings
+                    )
                     .frame(width: 44, height: 44)
                     .contentShape(.rect)
             }
@@ -305,7 +313,7 @@ struct RootView: View {
             .accessibilityLabel("Réglages")
         }
         .padding(.horizontal, DS.margin)
-        .frame(height: 68, alignment: .topLeading)
+        .frame(minHeight: 68, alignment: .topLeading)
         .padding(.top, DS.Space.xs)
         .animation(DS.Motion.fade, value: tab)
     }
@@ -334,8 +342,15 @@ struct RootView: View {
             dockTab(.notes)
         }
         .padding(6)
-        .background(.ultraThinMaterial, in: .capsule)
-        .background(DS.surface.opacity(0.55), in: .capsule)
+        .background {
+            if !reduceTransparency {
+                Capsule().fill(.ultraThinMaterial)
+            }
+        }
+        .background(
+            DS.surface.opacity(reduceTransparency ? 1 : 0.55),
+            in: .capsule
+        )
         .overlay {
             Capsule().strokeBorder(DS.hairline, lineWidth: 0.8)
         }
@@ -364,22 +379,19 @@ struct RootView: View {
             }
         } label: {
             VStack(spacing: 2) {
-                Image(systemName: target.symbol)
+                Image(systemName: active ? target.activeSymbol : target.symbol)
                     .font(.system(size: 18, weight: active ? .semibold : .regular))
-                    .symbolEffect(
-                        .bounce,
-                        value: (pulsed || active) && !reduceMotion
-                    )
+                    .contentTransition(.symbolEffect(.replace))
+                    .symbolEffect(.bounce.byLayer, value: pulsed && !reduceMotion)
                     .offset(y: active && !reduceMotion ? -1.5 : 0)
                     .frame(height: 22)
                 Text(target.title)
-                    .font(.system(size: 10, weight: active ? .semibold : .regular))
+                    .font(.system(.caption2, weight: active ? .semibold : .regular))
                     .lineLimit(1)
-                    .fixedSize()
             }
             .foregroundStyle(active ? DS.paper : DS.inkSecondary)
             .scaleEffect(pulsed && !reduceMotion ? 1.08 : 1)
-            .frame(width: 82, height: 52)
+            .frame(width: 82, height: 54)
             .background {
                 if active {
                     Capsule()
@@ -419,16 +431,18 @@ struct RootView: View {
                 .fill(DS.ink)
                 .frame(width: 52, height: 52)
                 .overlay {
-                    Image(systemName: "plus")
+                    Image(systemName: captureMenuOpen ? "xmark" : "plus")
                         .font(.system(size: 19, weight: .semibold))
                         .foregroundStyle(DS.paper)
-                        .rotationEffect(
-                            .degrees(captureMenuOpen && !reduceMotion ? 45 : 0)
-                        )
+                        .contentTransition(.symbolEffect(.replace))
                 }
-                .scaleEffect(captureMenuOpen && !reduceMotion ? 0.94 : 1)
+                .scaleEffect(captureMenuOpen && !reduceMotion ? 0.97 : 1)
                 .contentShape(.circle)
         }
+        .animation(
+            reduceMotion ? DS.Motion.fade : DS.Motion.icon,
+            value: captureMenuOpen
+        )
         .buttonStyle(CadencePressStyle())
         .simultaneousGesture(
             LongPressGesture(minimumDuration: 0.45)
@@ -492,14 +506,20 @@ struct RootView: View {
                     )
                     .frame(height: 22)
                 Text(title)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(.caption2, weight: .semibold))
                     .lineLimit(1)
-                    .fixedSize()
             }
             .foregroundStyle(DS.ink)
             .frame(width: 68, height: 64)
-            .background(.ultraThinMaterial, in: .rect(cornerRadius: 20))
-            .background(DS.surface.opacity(0.6), in: .rect(cornerRadius: 20))
+            .background {
+                if !reduceTransparency {
+                    RoundedRectangle(cornerRadius: 20).fill(.ultraThinMaterial)
+                }
+            }
+            .background(
+                DS.surface.opacity(reduceTransparency ? 1 : 0.6),
+                in: .rect(cornerRadius: 20)
+            )
             .overlay {
                 RoundedRectangle(cornerRadius: 20)
                     .strokeBorder(DS.hairline, lineWidth: 0.8)
@@ -538,25 +558,22 @@ struct RootView: View {
 
     /// Vol de particules vers les onglets destinations, pulse
     /// à l'atterrissage, haptique et son synchronisés.
-    private func fly(to tabs: [CadenceTab], in size: CGSize) {
+    private func fly(to tabs: [CadenceTab]) {
         guard !reduceMotion else {
             pulse(tabs)
             return
         }
+        let startedAt = Date()
         let newFlights = tabs.enumerated().map { index, target in
-            Flight(target: target, seed: UInt64(1000 + index * 17 + tabs.count))
+            Flight(
+                target: target,
+                seed: UInt64(1000 + index * 17 + tabs.count),
+                startedAt: startedAt
+            )
         }
         flights.append(contentsOf: newFlights)
         Task {
-            let steps = 42
-            for step in 1...steps {
-                try? await Task.sleep(for: .milliseconds(22))
-                for flight in newFlights {
-                    if let index = flights.firstIndex(where: { $0.id == flight.id }) {
-                        flights[index].progress = Double(step) / Double(steps)
-                    }
-                }
-            }
+            try? await Task.sleep(for: .milliseconds(960))
             Haptics.land(enabled: store.hapticsEnabled)
             SoundService.shared.play(.land, enabled: store.soundsEnabled)
             pulse(tabs)

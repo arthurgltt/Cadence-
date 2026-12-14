@@ -1,6 +1,6 @@
 # Feuille de route Cadence
 
-État au 14 décembre 2026 : v31 (31.0.0 build 35) publiée sur `main`. Design monochrome deux onglets, baleine ASCII, bulle de saisie et formation exacte validés en itérations sur iPhone ; découverte Siri/Raccourcis et licence du code restent ouvertes.
+État au 14 décembre 2026 : v31 (31.0.0 build 35) demeure la version publiée sur `main`. Une version de travail **Codex v32** remplace la baleine par un courant typographique abstrait et affine icônes, animations, recherche et cibles tactiles sur sa branche dédiée ; elle reste à valider sur iPhone. Découverte Siri/Raccourcis et licence du code restent ouvertes.
 
 Priorités après la V1 publique. L'ordre compte : valider sur appareil et mesurer avant d'ajouter. Chaque piste respecte les règles d'[AGENTS.md](../AGENTS.md) — aucune option vide, aucune invention, aucun blocage, français en vouvoiement, données préservées.
 

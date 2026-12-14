@@ -125,7 +125,7 @@ struct SettingsView: View {
                 .font(DS.Text.interface)
                 .foregroundStyle(DS.ink)
         }
-        .toggleStyle(LiquidSwitchStyle())
+        .toggleStyle(LiquidSwitchStyle(rowTapTarget: true))
         .frame(minHeight: 52)
     }
 
@@ -323,45 +323,79 @@ struct DiagnosticView: View {
 /// curseur glisse en ressort et s'étire légèrement en route,
 /// piste encre quand actif, gris quand inactif. Aucune couleur.
 struct LiquidSwitchStyle: ToggleStyle {
+    var rowTapTarget = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var stretching = false
 
     func makeBody(configuration: Configuration) -> some View {
         HStack {
-            configuration.label
+            if rowTapTarget {
+                configuration.label
+            } else {
+                configuration.label
+                    .contentShape(.rect)
+                    .onTapGesture { configuration.isOn.toggle() }
+            }
             Spacer()
-            ZStack(alignment: configuration.isOn ? .trailing : .leading) {
-                Capsule()
-                    .fill(configuration.isOn ? DS.ink : DS.inkTertiary.opacity(0.45))
-                    .frame(width: 52, height: 32)
-                Circle()
-                    .fill(DS.paper)
-                    .frame(width: 26, height: 26)
-                    .scaleEffect(
-                        x: stretching && !reduceMotion ? 1.28 : 1,
-                        y: 1, anchor: .center
-                    )
-                    .padding(3)
-                    .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
+            switchControl(configuration)
+        }
+        .contentShape(.rect)
+        .modifier(TapTarget(
+            enabled: rowTapTarget,
+            action: { configuration.isOn.toggle() }
+        ))
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityValue(configuration.isOn ? "Activé" : "Désactivé")
+        .accessibilityAction { configuration.isOn.toggle() }
+    }
+
+    private func switchControl(
+        _ configuration: Configuration
+    ) -> some View {
+        ZStack(alignment: configuration.isOn ? .trailing : .leading) {
+            Capsule()
+                .fill(configuration.isOn ? DS.ink : DS.inkTertiary.opacity(0.45))
+                .frame(width: 52, height: 32)
+            Circle()
+                .fill(DS.paper)
+                .frame(width: 26, height: 26)
+                .scaleEffect(
+                    x: stretching && !reduceMotion ? 1.28 : 1,
+                    y: 1, anchor: .center
+                )
+                .padding(3)
+                .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
+        }
+        .animation(
+            reduceMotion ? DS.Motion.fade
+                : .spring(response: 0.34, dampingFraction: 0.68),
+            value: configuration.isOn
+        )
+        .onChange(of: configuration.isOn) { _, _ in
+            guard !reduceMotion else { return }
+            stretching = true
+            Task {
+                try? await Task.sleep(for: .milliseconds(190))
+                stretching = false
             }
-            .animation(
-                reduceMotion ? DS.Motion.fade
-                    : .spring(response: 0.34, dampingFraction: 0.68),
-                value: configuration.isOn
-            )
-            .onChange(of: configuration.isOn) { _, _ in
-                guard !reduceMotion else { return }
-                stretching = true
-                Task {
-                    try? await Task.sleep(for: .milliseconds(190))
-                    stretching = false
-                }
-            }
-            .onTapGesture { configuration.isOn.toggle() }
-            .accessibilityElement(children: .ignore)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityValue(configuration.isOn ? "Activé" : "Désactivé")
-            .accessibilityAction { configuration.isOn.toggle() }
+        }
+        .modifier(TapTarget(
+            enabled: !rowTapTarget,
+            action: { configuration.isOn.toggle() }
+        ))
+    }
+}
+
+private struct TapTarget: ViewModifier {
+    var enabled: Bool
+    var action: () -> Void
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.onTapGesture(perform: action)
+        } else {
+            content
         }
     }
 }

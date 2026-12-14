@@ -4,7 +4,35 @@ Chef de cabinet 100 % local pour iPhone. L'utilisateur décharge en vrac
 (voix, texte, photo) ; Cadence organise et range immédiatement, sans
 validation ni attente. Aucun compte, aucun cloud : tout vit sur l'appareil.
 
-## v31 — baleine ASCII animée, smooth extrême, formation parfaite
+## Codex v32 — courant typographique, gestes précis, rythme fluide
+
+Itération de finition dédiée aux retours sur le fond, les icônes,
+les animations et l'ergonomie. Elle retire la baleine de l'interface
+courante : trois rubans très fins et un courant de glyphes discret
+occupent le fond sans former de grande illustration. Les teintes
+restent douces et réservées à l'arrière-plan.
+
+- Les onglets Jour et Notes ont chacun une icône SF pleine à l'état
+  actif, avec transition de symbole et rebond léger à l'arrivée.
+  Le bouton de capture passe du plus à la croix, le bouton Réglages
+  pivote légèrement et les pressions sont moins sèches.
+- Les vols de glyphes animent leur propre chronologie à 60 ips avec
+  cache de sprites ; la racine n'est plus réveillée 42 fois pour
+  avancer chaque vol. Le fond est plafonné à 30 ips et réduit ses
+  variantes de cache.
+- La recherche annonce son rôle, le vide de résultats offre un
+  effacement direct, les commandes tactiles principales mesurent
+  au moins 44 points et la saisie suit Dynamic Type.
+- Réduire la transparence donne des surfaces opaques ; Réduire les
+  animations conserve des transitions calmes. Les lignes simples de
+  réglages basculent aussi au toucher du libellé et de la ligne.
+- Le tri local, les données, la capture et les modèles ne changent pas.
+
+Version de travail **Codex v32**, branche `codex/cadence-v32-premium`.
+À valider sur iPhone : aucun build ni essai sur appareil n'a été fait
+pour cette itération.
+
+## v31 — baleine ASCII animée (historique, remplacée en v32)
 
 Retour v30 : koï « assez moche et pas animé », coupé aux
 bords ; trouver des bibliothèques de ce design animé ou

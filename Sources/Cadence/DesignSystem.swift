@@ -101,6 +101,10 @@ enum DS {
         static let page = Animation.snappy(duration: 0.38)
         /// Réponse au doigt, déploiement d'un champ.
         static let responsive = Animation.snappy(duration: 0.32)
+        /// Remplacement d'icône et micro-morphes du dock.
+        static let icon = Animation.spring(
+            response: 0.34, dampingFraction: 0.78
+        )
         /// Apparition / disparition simple, et repli Reduce Motion.
         static let fade = Animation.easeInOut(duration: 0.18)
         /// Coche dessinée au trait.
@@ -136,11 +140,11 @@ struct CadencePressStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
-            .opacity(configuration.isPressed ? 0.72 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .opacity(configuration.isPressed ? 0.84 : 1)
             .animation(
                 reduceMotion ? DS.Motion.fade
-                    : .spring(response: 0.28, dampingFraction: 0.62),
+                    : .spring(response: 0.30, dampingFraction: 0.78),
                 value: configuration.isPressed
             )
     }

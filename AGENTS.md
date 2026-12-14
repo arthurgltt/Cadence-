@@ -1,6 +1,6 @@
 # AGENTS.md — règles de développement Cadence
 
-Ce fichier s'adresse aux développeurs et aux modèles IA qui reprennent le projet. Lisez-le entièrement avant de modifier le code, ainsi que [README.md](README.md) et [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Les commentaires `v2`…`v31` dans le code sont des traces de prototypage interne : ils documentent des régressions réelles. Ne les supprimez pas en masse ; ils expliquent pourquoi le code est ainsi.
+Ce fichier s'adresse aux développeurs et aux modèles IA qui reprennent le projet. Lisez-le entièrement avant de modifier le code, ainsi que [README.md](README.md) et [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Les commentaires `v2`…`v32` dans le code sont des traces de prototypage interne : ils documentent des régressions réelles. Ne les supprimez pas en masse ; ils expliquent pourquoi le code est ainsi.
 
 ## Produit
 
@@ -20,10 +20,10 @@ Ce fichier s'adresse aux développeurs et aux modèles IA qui reprennent le proj
 
 ## Design
 
-- Identité **monochrome blanc / gris / noir** (voir `DesignSystem.swift`), SF uniquement, aucune police embarquée. Seule exception colorée : le fond de caractères teintés (baleine ASCII, teintes désaturées).
+- Identité **monochrome blanc / gris / noir** (voir `DesignSystem.swift`), SF uniquement, aucune police embarquée. Seule exception colorée : le fond abstrait de glyphes, aux teintes désaturées ; aucun grand animal ou motif figuratif.
 - Deux onglets Jour / Notes, dock de verre flottant, Capturer central bourgeonnant, Réglages en engrenage discret. Bulle de saisie flottante ancrée au clavier, un tap pour écrire.
 - **Glyphes signature** : les caractères de la capture forment un courant, se séparent par note et se recomposent aux positions réelles du titre, à l'emplacement exact de la ligne. Tout précalculé avant la formation ; aucune allocation ni layout par frame pendant la pose.
-- Fond baleine ASCII adapté d'ASCII Lab (MIT, © 2026 Aleksandr Sapozhkov, attribution dans le code et le README) : rendu borné, pause pendant scène/bulle/détail, statique en Reduce Motion.
+- Fond courant typographique abstrait : rubans fins et glyphes discrets, sans illustration centrale. Rendu borné, en pause pendant scène/bulle/détail, statique en Reduce Motion, économie d'énergie et chauffe.
 - Le tri ne montre jamais le texte brut en attente et ne bloque jamais la navigation. L'état de réflexion reste calme et lisible.
 - Sombre et clair au même niveau de finition. Contrastes vérifiés dans les deux thèmes.
 - Dynamic Type, VoiceOver, Réduire les animations et Réduire la transparence sont des exigences, pas des options. Toute animation a un équivalent calme.

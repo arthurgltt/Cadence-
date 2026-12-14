@@ -19,56 +19,77 @@ struct ParticleSeed {
 
 /// Vol de particules d'un point à un autre, en courbe douce :
 /// capture désintégrée vers l'onglet destination, complétion
-/// vers Notes. `progress` est piloté par la vue parente.
+/// vers Notes. Une horloge locale pilote chaque image sans
+/// réévaluer toute la racine pour faire avancer le vol.
 struct ParticleFlight: View {
     var from: CGPoint
     var to: CGPoint
-    var progress: Double
+    var startedAt: Date
+    var duration: TimeInterval = 0.92
     var count: Int = 34
     var seed: UInt64 = 7
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var sprites = GlyphSpriteCache()
+
+    private static let glyphs: [Character] = Array(".:-=+*#%@")
 
     var body: some View {
-        Canvas { context, _ in
-            var rng = ParticleSeed(state: seed)
-            for index in 0..<count {
-                let delay = rng.next() * 0.35
-                let spreadX = (rng.next() - 0.5) * 90
-                let spreadY = (rng.next() - 0.5) * 70
-                let arc = (rng.next() - 0.5) * 160
-                let radius = 0.8 + rng.next() * 1.6
-                let local = min(max((progress - delay) / (1 - delay), 0), 1)
-                guard local > 0, local < 1 else { continue }
-                let eased = 1 - pow(1 - local, 3)
-                let start = CGPoint(
-                    x: from.x + spreadX, y: from.y + spreadY
-                )
-                let control = CGPoint(
-                    x: (start.x + to.x) / 2 + arc,
-                    y: min(start.y, to.y) - 60 - abs(arc) * 0.4
-                )
-                let point = quadBezier(start, control, to, eased)
-                let alpha = sin(local * .pi) * (0.7 + 0.3 * sin(local * 22 + Double(index)))
-                let color = index % 4 == 0 ? DS.inkSecondary : DS.ink
-                // Glyphes, pas des points : même matière que la
-                // scène de capture (v27).
-                let glyphs = Array(".:-=+*#%@")
-                let glyph = glyphs[
-                    min(Int(local * Double(glyphs.count)), glyphs.count - 1)
-                ]
-                context.draw(
-                    Text(String(glyph))
-                        .font(.system(
-                            size: 8 + radius * 3, weight: .medium,
-                            design: .monospaced
-                        ))
-                        .foregroundStyle(color.opacity(alpha)),
-                    at: point,
-                    anchor: .center
-                )
+        TimelineView(.animation(minimumInterval: 1 / 60)) { timeline in
+            let progress = min(
+                max(timeline.date.timeIntervalSince(startedAt) / duration, 0),
+                1
+            )
+            Canvas { context, _ in
+                var rng = ParticleSeed(state: seed)
+                let dark = colorScheme == .dark
+                for index in 0..<count {
+                    let delay = rng.next() * 0.35
+                    let spreadX = (rng.next() - 0.5) * 90
+                    let spreadY = (rng.next() - 0.5) * 70
+                    let arc = (rng.next() - 0.5) * 160
+                    let local = min(max((progress - delay) / (1 - delay), 0), 1)
+                    guard local > 0, local < 1 else { continue }
+                    let eased = 1 - pow(1 - local, 3)
+                    let start = CGPoint(
+                        x: from.x + spreadX, y: from.y + spreadY
+                    )
+                    let control = CGPoint(
+                        x: (start.x + to.x) / 2 + arc,
+                        y: min(start.y, to.y) - 60 - abs(arc) * 0.4
+                    )
+                    let point = quadBezier(start, control, to, eased)
+                    let alpha = sin(local * .pi)
+                        * (0.7 + 0.3 * sin(local * 22 + Double(index)))
+                    let alphaLevel = min(max(Int((alpha * 4).rounded()), 0), 4)
+                    guard alphaLevel > 0 else { continue }
+                    // Glyphes, pas des points : même matière que la
+                    // scène de capture. Le cache évite de relancer
+                    // le layout de texte à chaque image.
+                    let glyph = Self.glyphs[
+                        min(
+                            Int(local * Double(Self.glyphs.count)),
+                            Self.glyphs.count - 1
+                        )
+                    ]
+                    let size = 8.5 + CGFloat(index % 3) * 1.5
+                    let resolved = sprites.resolve(
+                        in: context,
+                        character: String(glyph),
+                        size: size,
+                        weight: .medium,
+                        monospaced: true,
+                        color: (index % 4 == 0 ? DS.inkSecondary : DS.ink)
+                            .opacity(Double(alphaLevel) / 4),
+                        colorCode: (index % 4 == 0 ? 100 : 0)
+                            + alphaLevel + (dark ? 10_000 : 0)
+                    )
+                    context.draw(resolved, at: point, anchor: .center)
+                }
             }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+        .onChange(of: colorScheme) { _, _ in sprites.clear() }
     }
 
     private func quadBezier(
